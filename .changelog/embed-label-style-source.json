@@ -1,0 +1,5 @@
+{
+	"id": "embed-label-style-source",
+	"kind": "internal",
+	"reason": "Overlay labels now call Audiom-Front-End labelStyle instead of a second copy of the label-layer compiler, so the widget follows the label layers that moved into Front-End without changing what the overlay paints."
+}
