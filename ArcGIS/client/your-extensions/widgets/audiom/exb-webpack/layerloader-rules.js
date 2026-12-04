@@ -5,5 +5,5 @@
  * node: schemes and named Turf exports that this webpack cannot parse.
  * The embed only needs the rules evaluator.
  */
-export { createEvaluator } from '@xrnavigation/layerloader/rules/mapboxRuleProcessor'
-export { materializeRuntimeRuleSet } from '@xrnavigation/layerloader/rules/materializeRuntimeRuleSet'
+export { createEvaluator } from '@xrnavigation/layerloader/dist/rules/mapboxRuleProcessor.js'
+export { materializeRuntimeRuleSet } from '@xrnavigation/layerloader/dist/rules/materializeRuntimeRuleSet.js'

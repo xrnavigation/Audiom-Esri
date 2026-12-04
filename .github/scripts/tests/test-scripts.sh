@@ -142,6 +142,8 @@ OVERLAY_ROOT="$WORK/overlay-exb"
 mkdir -p "$OVERLAY_ROOT/client/your-extensions/widgets/audiom/exb-webpack" "$OVERLAY_ROOT/client/webpack"
 printf 'overlay-js\n' > "$OVERLAY_ROOT/client/your-extensions/widgets/audiom/exb-webpack/widget-webpack-override.js"
 printf 'shim-js\n' > "$OVERLAY_ROOT/client/your-extensions/widgets/audiom/exb-webpack/host-jsx-runtime.js"
+printf 'missing-entry\n' > "$OVERLAY_ROOT/client/your-extensions/widgets/audiom/exb-webpack/missing-exb-entry.js"
+printf 'layerloader-rules\n' > "$OVERLAY_ROOT/client/your-extensions/widgets/audiom/exb-webpack/layerloader-rules.js"
 printf 'stock\n' > "$OVERLAY_ROOT/client/webpack/widget-webpack-override.js"
 UTILS_DIR="$(cd "$SCRIPTS_DIR/../../utils" && pwd)"
 py_path() {
@@ -174,6 +176,11 @@ if grep -q shim-js "$OVERLAY_ROOT/client/webpack/host-jsx-runtime.js"; then
   ok "jsx shim copied"
 else
   bad "jsx shim copied"
+fi
+if grep -q layerloader-rules "$OVERLAY_ROOT/client/webpack/layerloader-rules.js"; then
+  ok "layerloader stub copied"
+else
+  bad "layerloader stub copied"
 fi
 rm -f "$OVERLAY_ROOT/client/your-extensions/widgets/audiom/exb-webpack/host-jsx-runtime.js"
 if "$PYTHON_BIN" -c "

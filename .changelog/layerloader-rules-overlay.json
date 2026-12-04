@@ -1,0 +1,5 @@
+{
+	"id": "layerloader-rules-overlay",
+	"kind": "internal",
+	"reason": "Setup now copies the layerloader rules stub next to the webpack overlay, and the overlay falls back to the source copy. The package-entry alias already pointed at that stub, but the extracted client never received the file."
+}

@@ -101,13 +101,18 @@ if (exbEntry === bundledEntry && !fs.existsSync(layerloaderRule)) {
   )
 }
 
-function missingEntryStub () {
-  const besideOverlay = path.join(__dirname, 'missing-exb-entry.js')
+function overlayFile (name) {
+  const besideOverlay = path.join(__dirname, name)
   if (fs.existsSync(besideOverlay)) return besideOverlay
   return path.join(
     __dirname,
-    '../your-extensions/widgets/audiom/exb-webpack/missing-exb-entry.js'
+    '../your-extensions/widgets/audiom/exb-webpack',
+    name
   )
+}
+
+function missingEntryStub () {
+  return overlayFile('missing-exb-entry.js')
 }
 
 function resolveBundledEntry (entry) {
@@ -162,7 +167,7 @@ function aliasAudiomRuntimeToSource (config) {
     // Bundled mode evaluates the same rules engine as the embed. The browser
     // build avoids the Node entry. Exact requests, so other package imports
     // are unchanged.
-    '@xrnavigation/layerloader$': path.join(__dirname, 'layerloader-rules.js'),
+    '@xrnavigation/layerloader$': overlayFile('layerloader-rules.js'),
     // Source imports the dist path because the Front-End tsconfig uses
     // moduleResolution "node" and cannot see the package exports subpath.
     '@xrnavigation/layerloader/dist/rules/mapboxRuleProcessor.js': path.join(

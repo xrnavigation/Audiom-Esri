@@ -43,6 +43,10 @@ WEBPACK_OVERLAY = [
         "client/your-extensions/widgets/audiom/exb-webpack/missing-exb-entry.js",
         "client/webpack/missing-exb-entry.js",
     ),
+    (
+        "client/your-extensions/widgets/audiom/exb-webpack/layerloader-rules.js",
+        "client/webpack/layerloader-rules.js",
+    ),
 ]
 
 
@@ -301,7 +305,7 @@ def apply_webpack_overlay(base_path: Path) -> bool:
         base_path: Base ArcGIS directory path
 
     Returns:
-        True when both overlay files were copied
+        True when every overlay file was copied
     """
     print("Applying Audiom webpack overlay...")
     missing = False
