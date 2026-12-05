@@ -85,6 +85,29 @@ assert.strictEqual(eager.parser.javascript, undefined)
 assert.strictEqual(matches(eager, frontEndTs), true)
 assert.strictEqual(matches(eager, 'D:/widgets/other/src/runtime/widget.tsx'), false)
 
+assert.strictEqual(
+  config.resolve.alias['next-i18next$'],
+  path.join(fakeFrontEnd, 'node_modules', 'react-i18next'),
+  'the widget must read translations through react-i18next'
+)
+const nextI18nextReplacement = config.plugins.find((plugin) => (
+  plugin && plugin.resourceRegExp && plugin.resourceRegExp.test('next-i18next') &&
+  !plugin.resourceRegExp.test('next-i18next/serverSideTranslations')
+))
+assert.ok(nextI18nextReplacement, 'an installed next-i18next must not beat the alias')
+const replaced = { request: 'next-i18next' }
+nextI18nextReplacement.newResource(replaced)
+assert.strictEqual(replaced.request, path.join(fakeFrontEnd, 'node_modules', 'react-i18next'))
+
+const external = config.externals[0]
+external({ request: 'next-i18next' }, (err, result) => {
+  assert.strictEqual(err, undefined)
+  assert.strictEqual(result, undefined)
+})
+external({ request: 'next' }, (err, result) => {
+  assert.strictEqual(result, 'commonjs next')
+})
+
 const development = {
   resolve: { extensions: ['.js'] },
   module: { rules: [] }

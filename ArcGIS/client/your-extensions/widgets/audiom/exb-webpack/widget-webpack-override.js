@@ -181,7 +181,13 @@ function aliasAudiomRuntimeToSource (config) {
     'react/jsx-runtime$': hostJsxRuntime,
     'react/jsx-dev-runtime$': hostJsxRuntime,
     'react/jsx-runtime': hostJsxRuntime,
-    'react/jsx-dev-runtime': hostJsxRuntime
+    'react/jsx-dev-runtime': hostJsxRuntime,
+    // Website files import useTranslation from next-i18next. Experience Builder
+    // externalizes that package and does not provide it, so the widget has no
+    // translator. react-i18next reads the translator both hosts already put on
+    // React context. An alias loses to the installed package, so the request is
+    // replaced below as well.
+    'next-i18next$': path.join(frontEndModules, 'react-i18next')
   })
   const extensions = config.resolve.extensions || []
   if (!extensions.includes('.ts')) {
@@ -219,8 +225,12 @@ function aliasAudiomRuntimeToSource (config) {
       (resource) => {
         if (!resource.request || resource.request.indexOf('host-jsx-runtime') !== -1) return
         resource.request = hostJsxRuntime
-      }
-    )
+      }    ),
+    new webpack.NormalModuleReplacementPlugin(
+      /^next-i18next$/,
+      (resource) => {
+        resource.request = path.join(frontEndModules, 'react-i18next')
+      }    )
   ])
   // hls.js is an optional cacophony import. The widget does not play HLS.
   // One function, not an array concat: a later external that claims
@@ -235,6 +245,11 @@ function aliasAudiomRuntimeToSource (config) {
       }
       if (request === 'react/jsx-runtime' || request === 'react/jsx-dev-runtime' ||
           request === 'react/jsx-runtime.js' || request === 'react/jsx-dev-runtime.js') {
+        return callback()
+      }
+      // Keep next-i18next in the bundle so the replacement above can point it
+      // at react-i18next. Leaving it external drops the translator.
+      if (request === 'next-i18next' || request === 'next-i18next.js') {
         return callback()
       }
       if (typeof previousExternals === 'function') return previousExternals(ctx, callback)
