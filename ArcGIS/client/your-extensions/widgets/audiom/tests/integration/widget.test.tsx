@@ -284,63 +284,58 @@ describe('Audiom runtime widget', () => {
     setMapModuleLoader(null)
   })
 
-  it('places the indicator at the saved center once, not on every render, before Audiom reports a move', async () => {
-    // The runtime reports the avatar only when it moves. Until then the
-    // indicator sits at the saved center. Placing it re-renders; a new
-    // center object per render placed it again, without end, and froze the tab.
-    const toScreen = jest.fn(() => ({ x: 10, y: 10 }))
-    const handle = () => ({ remove: jest.fn() })
-    setMapModuleLoader((modules) => {
-      if (modules[0] === 'esri/layers/GraphicsLayer') {
-        return Promise.resolve([class GraphicsLayer {
-          removeAll = jest.fn()
-          add = jest.fn()
-          constructor (public properties: unknown) {}
-        }])
-      }
+  it('does not reload the point module or reinstall view watches while idle', async () => {
+    let pointLoads = 0
+    const watched: string[] = []
+    setMapModuleLoader(async (modules) => {
       if (modules[0] === 'esri/Graphic') {
-        return Promise.resolve([
-          class Graphic { constructor (public properties: unknown) {} },
-          class Point { constructor (public properties: unknown) {} }
-        ])
+        pointLoads += 1
+        // A restarting effect would import again on every flush. Stop that
+        // chain so the assertion can fail instead of hanging the test.
+        if (pointLoads > 4) return new Promise(() => { /* leave the restart pending so the test can fail */ })
+        return [
+          class Graphic {},
+          class Point { constructor (public props: unknown) {} }
+        ]
       }
-      return Promise.resolve([
+      if (modules[0] === 'esri/layers/GraphicsLayer') {
+        return [class GraphicsLayer { constructor (public properties: unknown) {} }]
+      }
+      return [
         class Map { constructor (public properties: unknown) {} },
         class MapView {
-          container: HTMLElement
-          toScreen = toScreen
-          when = () => Promise.resolve()
-          watch = handle
-          on = handle
-          destroy = jest.fn()
           constructor (properties: { container: HTMLElement }) {
-            this.container = properties.container
+            properties.container.dataset.mapMounted = 'true'
           }
+          toScreen () { return { x: 40, y: 50 } }
+          watch (name: string) {
+            watched.push(name)
+            return { remove () {} }
+          }
+          on () { return { remove () {} } }
+          destroy () {}
         }
-      ])
+      ]
     })
     const Widget = wrapWidget(_Widget, {
       config: makeImmutableConfig({
         runtimeLocation: RuntimeLocation.Bundled,
-        mapItemId: 'item-3',
+        mapItemId: 'item-idle',
         centerLongitude: -77.45,
         centerLatitude: 38.77
       }) as any
     })
-    const view = render(<Widget widgetId="audiom-placed-once" />)
-    const settle = async () => {
-      for (let tick = 0; tick < 20; tick++) {
-        await React.act(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 0))
-        })
-      }
+    const { container, unmount } = render(<Widget widgetId="audiom-idle" />)
+    for (let flush = 0; flush < 6; flush += 1) {
+      await React.act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
     }
-    await settle()
-    const placements = toScreen.mock.calls.length
-    expect(placements).toBeGreaterThan(0)
-    await settle()
-    expect(toScreen.mock.calls.length).toBe(placements)
-    view.unmount()
+    expect(container.querySelector('button')).not.toBeNull()
+    expect(pointLoads).toBe(1)
+    // Each property once: the placement's view frame, and the map controls' zoom, rotation and camera.
+    expect([...watched].sort()).toEqual(['camera', 'extent', 'rotation', 'size', 'stationary', 'zoom'])
+    unmount()
     setMapModuleLoader(null)
   })
 
@@ -503,5 +498,56 @@ describe('Audiom runtime widget', () => {
     const { container } = render(<Widget widgetId="audiom-8" />)
     const src = container.querySelector('iframe')!.getAttribute('src')!
     expect(src).not.toContain('<script>')
+  })
+
+  it('sends the host experience on the iframe when the app id is an item id', () => {
+    const itemId = 'cbd2f9848c4849c89dae5fcb6a31dc45'
+    const experienceUrl = `https://experience.arcgis.com/experience/${itemId}`
+    const store = getAppStore() as unknown as { getState: () => { appId?: string | null } }
+    const state = store.getState()
+    const previous = state.appId
+    state.appId = itemId
+    try {
+      const Widget = wrapWidget(_Widget, { config: makeImmutableConfig() as any })
+      const { container } = render(<Widget widgetId="audiom-experience" />)
+      const src = container.querySelector('iframe')!.getAttribute('src')!
+      expect(src).toContain(`experience=${encodeURIComponent(experienceUrl)}`)
+    } finally {
+      state.appId = previous
+    }
+  })
+
+  it('omits experience when the app id is a Developer Edition number', () => {
+    const store = getAppStore() as unknown as { getState: () => { appId?: string | null } }
+    const state = store.getState()
+    const previous = state.appId
+    state.appId = '1'
+    try {
+      const Widget = wrapWidget(_Widget, { config: makeImmutableConfig() as any })
+      const { container } = render(<Widget widgetId="audiom-dev-edition" />)
+      const src = container.querySelector('iframe')!.getAttribute('src')!
+      expect(src).not.toContain('experience=')
+    } finally {
+      state.appId = previous
+    }
+  })
+
+  it('still draws no iframe in bundled mode when the app id is an item id', () => {
+    const store = getAppStore() as unknown as { getState: () => { appId?: string | null } }
+    const state = store.getState()
+    const previous = state.appId
+    state.appId = 'cbd2f9848c4849c89dae5fcb6a31dc45'
+    try {
+      const Widget = wrapWidget(_Widget, {
+        config: makeImmutableConfig({
+          runtimeLocation: RuntimeLocation.Bundled,
+          mapItemId: ''
+        }) as any
+      })
+      const { container } = render(<Widget widgetId="audiom-bundled-experience" />)
+      expect(container.querySelector('iframe')).toBeNull()
+    } finally {
+      state.appId = previous
+    }
   })
 })

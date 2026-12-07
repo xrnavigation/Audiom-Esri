@@ -19,7 +19,7 @@ Automated Docker environment for running ArcGIS Experience Builder with custom e
 
 ### Option 1: Run ArcGIS Experience Builder Locally
 
-Download and extract a specific version (default: 1.19):
+Download and extract a specific version (default: 1.21):
 
 ```bash
 python utils/setup_arcgis.py
@@ -31,19 +31,21 @@ Or specify a version:
 python utils/setup_arcgis.py 1.14
 ```
 
-Then run the client and the server separately.
+Then run the client and the server separately. Experience Builder 1.21 and newer reject `npm ci`. Install the pnpm version named in `package.json` `packageManager` (1.21 is `pnpm@11.9.0`), then `pnpm ci`. `npm start` still starts both processes. 1.20 and older keep `npm ci`.
 
 ```bash
-# Run the server.
+# Server. 1.20 and older: npm ci, then the same npm start.
 cd ./ArcGIS/server
-npm ci
+npm i -g pnpm@11.9.0
+pnpm ci
 npm start -- --port 3000 --https_port 3001
 ```
 
 ```bash
-# Run the client.
+# Client. 1.20 and older: npm ci, then the same npm start.
 cd ./ArcGIS/client
-npm ci
+npm i -g pnpm@11.9.0
+pnpm ci
 npm start
 ```
 
@@ -81,7 +83,7 @@ The application will be available at:
 The `setup_arcgis.py` script supports several commands:
 
 ```bash
-# Download and setup (uses default version 1.19)
+# Download and setup (uses default version 1.21)
 python utils/setup_arcgis.py
 
 # Download specific version
@@ -107,8 +109,8 @@ During setup or cleanup, these folders are automatically preserved:
 Edit `compose.yaml` or create a `.env` file:
 
 ```env
-EXB_VERSION=1.19
-NODE_VERSION=22
+EXB_VERSION=1.21
+NODE_VERSION=24
 ```
 
 ## Utilities
@@ -120,12 +122,12 @@ python utils/exb-versions.py
 
 ### Get Required Node Version
 ```bash
-python utils/exb_versions.py 1.19 --node-version
+python utils/exb_versions.py 1.21 --node-version
 ```
 
 ### Download Only (without extraction)
 ```bash
-python utils/download-arcgis.py 1.19
+python utils/download-arcgis.py 1.21
 ```
 
 ## Development
