@@ -1,4 +1,4 @@
-import { type AllWidgetProps, React, ReactRedux, AppMode, DataSourceTypes, getAppStore, loadArcGISJSAPIModules, type IMState, type ImmutableObject } from 'jimu-core'
+import { type AllWidgetProps, React, ReactDOM, ReactRedux, AppMode, DataSourceTypes, getAppStore, loadArcGISJSAPIModules, type IMState, type ImmutableObject } from 'jimu-core'
 import { audiomConfigToEmbedConfig } from '../utils/mapUtils'
 import { getMapSyncManager, AUTO_SYNC_LAYERS } from '../utils/mapSyncManager'
 import { dataSourcesFromAppState } from '../utils/appDataSources'
@@ -50,7 +50,7 @@ import type { ReportedAvatar } from './reportedAvatar'
 import { ownedMapDataSourceId, publishOwnedMapView } from './publishMapView'
 import { viewpointReadyForItem } from './mapViewpoint'
 
-const { useState, useEffect, useRef, useCallback } = React
+const { useState, useEffect, useRef, useCallback, useMemo } = React
 
 /**
  * Indoor and Travel name the plot. The statistic line is heatmap content,
@@ -469,6 +469,7 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
     ? resolveSoundpackFallbackUrl(soundpackName, sanitizedConfig.assetBaseUrl)
     : undefined
   const embedOverlay = useRef<HTMLDivElement>(null)
+  const mapRegion = useRuntimeMapRegion(embedOverlay)
   const widgetBox = useRef<HTMLDivElement>(null)
   const [runtimeStyle, setRuntimeStyle] = useState<RuntimeStyle | null>(null)
   const bundledHandle = useBundledRuntime(
@@ -627,16 +628,21 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
             style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, overflow: 'visible', zIndex: STACK.embed, pointerEvents: 'none' }}
           />
           <style>{RUNTIME_OVERLAY_CSS}</style>
-          {!needsMapSource && (
-            <MapControls
-              view={mapSurface?.view as MapControlView | undefined}
-              labels={mapControlLabels(props.intl)}
-              indicator={avatar}
-              fullscreenTarget={widgetBox.current}
-              themeSource={embedOverlay.current}
-              show={showMapControls}
-            />
-          )}
+          {!needsMapSource && (() => {
+            const controls = (
+              <MapControls
+                view={mapSurface?.view as MapControlView | undefined}
+                labels={mapControlLabels(props.intl)}
+                indicator={avatar}
+                fullscreenTarget={widgetBox.current}
+                themeSource={embedOverlay.current}
+                show={showMapControls}
+              />
+            )
+            // In the runtime's map region they sit below its header and
+            // beside its menu, not over them.
+            return mapRegion ? ReactDOM.createPortal(controls, mapRegion) : controls
+          })()}
         </div>
         {!needsMapSource && (
         <p className="sr-only" role="status">
@@ -700,6 +706,16 @@ function logRuntimeFailure (error: unknown): void {
 /**
  * The runtime's viewer sits in the overlay over the Esri map. The overlay
  * lets clicks through to the map; the viewer's own controls take them.
+ *
+ * The Esri map is the visual map. The runtime paints its instance root
+ * (a zero-specificity :where rule) and its viewer (an inline --surface
+ * colour) for a page with no map behind them; here those would hide the
+ * Esri map, so both are clear.
+ *
+ * The runtime's map region holds its keyboard avatar control and a line of
+ * position and heading (#2152). The widget draws the indicator on the Esri
+ * map, so the region's own content stays focusable and readable by screen
+ * readers but is not drawn. The map controls are portalled into the region.
  */
 const RUNTIME_OVERLAY_CSS = `
 .audiom-runtime-overlay button,
@@ -711,7 +727,30 @@ const RUNTIME_OVERLAY_CSS = `
 .audiom-runtime-overlay [role="menu"],
 .audiom-runtime-overlay [tabindex],
 .audiom-runtime-overlay aside { pointer-events: auto; }
+.audiom-runtime-overlay { background: transparent; }
+.audiom-runtime-overlay [data-audiom-viewer] { background-color: transparent !important; }
+.audiom-runtime-overlay [id$="-visual-map"] > :not(.audiom-map-controls) {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0;
+}
 `
+
+/** The runtime's map region, once its viewer has mounted in the overlay. */
+function useRuntimeMapRegion (overlay: React.RefObject<HTMLDivElement>): HTMLElement | null {
+  const [region, setRegion] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    const root = overlay.current
+    if (!root) return
+    const find = () => {
+      setRegion(root.querySelector<HTMLElement>('[id$="-visual-map"]'))
+    }
+    find()
+    const observer = new MutationObserver(find)
+    observer.observe(root, { childList: true, subtree: true })
+    return () => { observer.disconnect() }
+  }, [overlay])
+  return region
+}
 
 /**
  * The legend is the source of truth for the Esri map: the layers the user
@@ -844,11 +883,14 @@ function EsriMapSurface (props: {
   // Waiting on that report is what left the map with no navigation icon.
   // While a new item's viewpoint is unread, that center is the previous map.
   const showSavedCenter = props.viewpointReady !== false
-  const placed = avatar ?? (
+  // One object per center. The runtime reports only moves, so before the
+  // first move this is the saved center. A new object each render re-ran
+  // the placement effect, whose setScreen rendered again: the tab froze.
+  const placed = useMemo(() => avatar ?? (
     showSavedCenter && props.longitude != null && props.latitude != null
       ? { longitude: props.longitude, latitude: props.latitude, heading: 0 }
       : null
-  )
+  ), [avatar, showSavedCenter, props.longitude, props.latitude])
   // A new item whose viewpoint is unread must mount now, but not at the
   // previous item's camera. Omitting center lets the web map's own
   // viewpoint set the center and the bounding box.

@@ -263,6 +263,15 @@ describe('Audiom runtime widget', () => {
     // The map controls drive the Esri view once it exists.
     expect(container.querySelector('button[aria-label="Zoom in"]')).not.toBeNull()
     expect(container.querySelector('button[aria-label="Recenter map on avatar"]')).not.toBeNull()
+    // Once the runtime's viewer has mounted, the controls sit in its map
+    // region, below its header and beside its menu, not over them.
+    const region = document.createElement('div')
+    region.id = 'audiom-bundled-visual-map'
+    await React.act(async () => {
+      runtimeConfigs[0].container.appendChild(region)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(region.querySelector('button[aria-label="Zoom in"]')).not.toBeNull()
     expect(publishedMapViews).toEqual([expect.objectContaining({
       mapWidgetId: 'audiom-bundled',
       isActive: true,
@@ -272,6 +281,66 @@ describe('Audiom runtime widget', () => {
     expect(created.length).toBe(1)
     expect((created[0].map as { properties: { portalItem?: { id: string } } }).properties.portalItem?.id).toBe('item-1')
     expect((created[0] as { center?: [number, number] }).center).toEqual([-77.45, 38.77])
+    setMapModuleLoader(null)
+  })
+
+  it('places the indicator at the saved center once, not on every render, before Audiom reports a move', async () => {
+    // The runtime reports the avatar only when it moves. Until then the
+    // indicator sits at the saved center. Placing it re-renders; a new
+    // center object per render placed it again, without end, and froze the tab.
+    const toScreen = jest.fn(() => ({ x: 10, y: 10 }))
+    const handle = () => ({ remove: jest.fn() })
+    setMapModuleLoader((modules) => {
+      if (modules[0] === 'esri/layers/GraphicsLayer') {
+        return Promise.resolve([class GraphicsLayer {
+          removeAll = jest.fn()
+          add = jest.fn()
+          constructor (public properties: unknown) {}
+        }])
+      }
+      if (modules[0] === 'esri/Graphic') {
+        return Promise.resolve([
+          class Graphic { constructor (public properties: unknown) {} },
+          class Point { constructor (public properties: unknown) {} }
+        ])
+      }
+      return Promise.resolve([
+        class Map { constructor (public properties: unknown) {} },
+        class MapView {
+          container: HTMLElement
+          toScreen = toScreen
+          when = () => Promise.resolve()
+          watch = handle
+          on = handle
+          destroy = jest.fn()
+          constructor (properties: { container: HTMLElement }) {
+            this.container = properties.container
+          }
+        }
+      ])
+    })
+    const Widget = wrapWidget(_Widget, {
+      config: makeImmutableConfig({
+        runtimeLocation: RuntimeLocation.Bundled,
+        mapItemId: 'item-3',
+        centerLongitude: -77.45,
+        centerLatitude: 38.77
+      }) as any
+    })
+    const view = render(<Widget widgetId="audiom-placed-once" />)
+    const settle = async () => {
+      for (let tick = 0; tick < 20; tick++) {
+        await React.act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        })
+      }
+    }
+    await settle()
+    const placements = toScreen.mock.calls.length
+    expect(placements).toBeGreaterThan(0)
+    await settle()
+    expect(toScreen.mock.calls.length).toBe(placements)
+    view.unmount()
     setMapModuleLoader(null)
   })
 
