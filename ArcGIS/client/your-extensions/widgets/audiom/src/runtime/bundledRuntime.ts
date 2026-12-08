@@ -8,16 +8,16 @@ import {
   type FocusResult,
   type SelectionResult,
   type Viewpoint
-} from '../../../../shared/audiom-runtime/src/types'
+} from './host/types'
 import {
   createInProcessRuntime,
   type InProcessRuntime
-} from '../../../../shared/audiom-runtime/src/factory'
+} from './host/factory'
 import { embedLabelStyle } from './embedLabelPlacement'
 import { AUDIOM_LABEL_LAYER_ID, labelsForFeatures, labelSymbolPaint, queriedLabelsMatchLevel, thinLabels, type LabelFeature, type LabelGraphicSpec, type ScreenLabel } from './audiomLabels'
 import { applyAudiomLabels, applyAudiomSymbols, restoreAudiomLabels, restoreAudiomSymbols, VectorStyleMode, type LabelLayer, type SymbolLayer, type SymbolModules } from './audiomSymbols'
 import { FALLBACK_LAYER_SOURCE_ID, snapshotFeaturesFromMapView, type SnapshotLayer, type SnapshotMapView } from './mapSnapshot'
-import type { MapSnapshot } from '../../../../shared/audiom-runtime/src/types'
+import type { MapSnapshot } from './host/types'
 import { AUDIOM_AVATAR_LAYER_ID } from './chrome'
 import { showAvatar, type MountedMapSurface } from './esriMapSurface'
 import { lonLatToWebMercator, Wkid } from './spatialReference'
@@ -135,8 +135,22 @@ export function startBundledRuntime (
     soundpackFallbackUrl: origin?.soundpackFallbackUrl
   }, host)
   handle.program = program
-  if (program) {
+  if (program?.runtime) {
     handle.runtime = program.runtime
+  } else if (program) {
+    const loaded = program
+    handle.runtime = createInProcessRuntime({
+      sessionId: instanceId,
+      instanceId,
+      applySnapshot: (snapshot) => {
+        void loaded.applySnapshot?.(snapshot)
+      },
+      moveAvatar: (direction) => loaded.moveAvatar(direction),
+      announce: (text) => {
+        if (text === 'audio suspended') loaded.suspendAudio?.()
+        if (text === 'audio resumed') loaded.resumeAudio?.()
+      }
+    }, host)
   } else {
     handle.lastError = audiomProgramError() || 'Audiom program failed to load'
     // eslint-disable-next-line no-console

@@ -11,8 +11,8 @@
  * The published build inlines that import. Tests supply a program through
  * setAudiomProgram.
  */
-import type { AvatarState, RuntimeHost } from '../../../../shared/audiom-runtime/src/types'
-import type { InProcessRuntime } from '../../../../shared/audiom-runtime/src/factory'
+import type { InProcessRuntime } from './host/factory'
+import type { AvatarState, MapSnapshot, RuntimeHost } from './host/types'
 
 export interface AudiomProgramOptions {
   instanceId: string
@@ -31,7 +31,8 @@ export interface AudiomProgramOptions {
 }
 
 export interface AudiomProgram {
-  readonly runtime: InProcessRuntime
+  /** Present when a test stub owns the protocol. The real program does not. */
+  readonly runtime?: InProcessRuntime
   /** The compiled session, when the program is a RuntimeSession. */
   readonly world?: unknown
   /** Audiom's current avatar. Present as soon as the program exists. */
@@ -88,6 +89,10 @@ export interface AudiomProgram {
   unlockAudio?(): boolean | Promise<boolean>
   /** Load Audiom's soundpack. No-op when none was configured. */
   loadSoundpack?(): Promise<void>
+  /** Apply a widget snapshot to the program. The widget protocol calls this. */
+  applySnapshot?(snapshot: MapSnapshot): Promise<unknown>
+  suspendAudio?(): void
+  resumeAudio?(): void
   dispose(): void
 }
 
@@ -109,7 +114,11 @@ export function audiomProgramError (): string {
 }
 
 export interface AudiomCompiledEntry {
-  createRuntimeSession?: AudiomProgramFactory
+  createRuntimeSession?: (
+    options: AudiomProgramOptions,
+    store?: unknown,
+    callbacks?: { onAvatarChanged?: (state: AvatarState) => void }
+  ) => AudiomProgram
   popupContentAt?: (world: unknown, longitude: number, latitude: number) => string[]
   applyRulesToFeatures?: (
     rules: unknown,
@@ -153,7 +162,10 @@ export function loadAudiomEntry (): Promise<AudiomCompiledEntry | null> {
     ).then((compiled: AudiomCompiledEntry) => {
       compiledEntry = compiled
       if (!programFactory && compiled.createRuntimeSession) {
-        programFactory = compiled.createRuntimeSession
+        const create = compiled.createRuntimeSession
+        programFactory = (options, host) => create(options, undefined, {
+          onAvatarChanged: (state) => { void host.onAvatarChanged(state) }
+        })
       }
       return compiled
     }).catch((error: unknown): null => {

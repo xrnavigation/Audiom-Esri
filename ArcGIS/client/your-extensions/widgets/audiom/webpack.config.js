@@ -17,14 +17,6 @@ module.exports = {
         frontEndRoot,
         'src/runtime/exbEntry.ts'
       ),
-      '@xrnavigation/audiom-runtime/in-process': path.resolve(
-        __dirname,
-        '../../shared/audiom-runtime/src/factory.ts'
-      ),
-      '@xrnavigation/audiom-runtime/contract': path.resolve(
-        __dirname,
-        '../../shared/audiom-runtime/src/types.ts'
-      ),
       // The widget evaluates Audiom rules. Point the package at the browser
       // build so Experience Builder does not pull the Node entry.
       '@xrnavigation/layerloader/rules/mapboxRuleProcessor': path.join(

@@ -5,7 +5,7 @@ import {
   type RecordSnapshot,
   type SourceSnapshot,
   SourceStatus
-} from '../../../../shared/audiom-runtime/src/types'
+} from './host/types'
 import { MapType } from '../../../../shared/audiom-client/AudiomSource'
 import { isDataSourceLayerType, isRasterLayerType } from '../utils/mapEnums'
 import { DISPLAY_NAME_FIELDS } from './featureFields'

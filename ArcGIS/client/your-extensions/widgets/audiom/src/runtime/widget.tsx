@@ -21,7 +21,7 @@ import { snapshotFeaturesFromMapView, type SnapshotMapTypeHint } from './mapSnap
 import { resolveRulesFileUrl, soundPlaceForGraphic, spokenPlaceTitle, standingPitch } from './rulesStyle'
 import { bundledSoundpackName, resolveSoundpackFallbackUrl, resolveSoundpackUrl } from './soundpackUrl'
 import { compiledAudiomEntry, loadAudiomEntry } from './audiomProgram'
-import type { MapSnapshot } from '../../../../shared/audiom-runtime/src/types'
+import type { MapSnapshot } from './host/types'
 import { MapType } from '../../../../shared/audiom-client/AudiomSource'
 import { StepSize, StepSizeUnit } from '../../../../shared/audiom-client/StepSize'
 
@@ -1983,16 +1983,12 @@ function useBundledRuntime (
         : await geographicExtentOf(drawnView)
       if (!stillThisMap()) return
       if (extent) (snapshot as MapSnapshot & { extent?: [number, number, number, number] }).extent = extent
-      const program = handle.program as {
-        applySnapshot?: (snapshot: MapSnapshot) => Promise<unknown>
-      } | null
       // Paint before publish. The publish can reject, and waiting on it left
       // the host renderer in place so the first load had no Audiom colors.
       // The mode is already on the settings store, so this paint honors it.
       await paintChoice(snapshot)
       if (!stillThisMap()) return
-      if (program?.applySnapshot) await program.applySnapshot(snapshot)
-      else await handle.runtime.replaceSources(snapshot, 1)
+      await handle.runtime.replaceSources(snapshot, 1)
       if (!stillThisMap()) return
       // A viewpoint that settled while the query was running replaces the
       // extent captured at the start of that query.
@@ -2087,9 +2083,7 @@ function useBundledRuntime (
         paintLabelLevel(program)
       )
       : Promise.resolve()
-    const publish = program?.applySnapshot
-      ? program.applySnapshot(retagged)
-      : handle.runtime.replaceSources(retagged, 1)
+    const publish = handle.runtime.replaceSources(retagged, 1)
     const publishedItemId = mapItemId
     void paint.then(() => {
       if (snapshotItemId.current !== publishedItemId) return undefined

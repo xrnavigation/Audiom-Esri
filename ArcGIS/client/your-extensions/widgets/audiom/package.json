@@ -1,8 +1,5 @@
 {
   "name": "audiom-widget",
   "private": true,
-  "description": "Experience Builder widget dependencies. The runtime is installed from GitHub Packages; this folder is not published.",
-  "dependencies": {
-    "@xrnavigation/audiom-runtime": "file:../../shared/audiom-runtime"
-  }
+  "description": "Experience Builder widget. Shared host source is compiled from the Front-End checkout."
 }

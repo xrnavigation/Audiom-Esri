@@ -1,3 +1,10 @@
+import type {
+	AvatarState,
+	CanonicalKey,
+	LngLat,
+	RecordSnapshot,
+} from '../../../../../../../../../Audiom-Front-End/src/runtime/programSnapshot';
+
 /** Contract version. Compatible when majors match and the host minor is not newer. */
 export const CONTRACT_VERSION = '1.0';
 
@@ -15,20 +22,18 @@ export enum ContractErrorCode {
 	Invalid = 'invalid',
 }
 
-export enum GeometryFamily {
-	Point = 'Point',
-	MultiPoint = 'MultiPoint',
-	LineString = 'LineString',
-	MultiLineString = 'MultiLineString',
-	Polygon = 'Polygon',
-	MultiPolygon = 'MultiPolygon',
-}
-
-export enum LayerDisposition {
-	Bound = 'bound',
-	VisualOnly = 'visual-only',
-	Unsupported = 'unsupported',
-}
+export {
+	GeometryFamily,
+	LayerDisposition,
+	SourceStatus,
+	type AvatarState,
+	type CanonicalKey,
+	type LngLat,
+	type MapSnapshot,
+	type RecordSnapshot,
+	type SerializedGeometry,
+	type SourceSnapshot,
+} from '../../../../../../../../../Audiom-Front-End/src/runtime/programSnapshot';
 
 export enum SelectionOp {
 	Replace = 'replace',
@@ -46,11 +51,6 @@ export enum WidgetLifecycle {
 	Opened = 'Opened',
 	Closed = 'Closed',
 	Hidden = 'Hidden',
-}
-
-export enum SourceStatus {
-	Complete = 'complete',
-	Failed = 'failed',
 }
 
 export enum ActivationKind {
@@ -76,52 +76,6 @@ export interface RuntimeHello {
 	capabilities: string[];
 }
 
-export interface CanonicalKey {
-	dataSourceId: string;
-	layerId: string;
-	recordId: string;
-}
-
-export interface LngLat {
-	longitude: number;
-	latitude: number;
-}
-
-export interface SourceSnapshot {
-	sourceId: string;
-	displayName: string;
-	geometryFamily: GeometryFamily | null;
-	mapType: string;
-	rulesRef: string | null;
-	disposition: LayerDisposition;
-	recordCount: number;
-	status: SourceStatus;
-	reason?: string;
-}
-
-export interface RecordSnapshot {
-	key: CanonicalKey;
-	sourceId: string;
-	attributes: Record<string, string | number | boolean | null>;
-	geometry: SerializedGeometry | null;
-	navigable: boolean;
-}
-
-export interface SerializedGeometry {
-	type: GeometryFamily;
-	coordinates: number[] | number[][] | number[][][] | number[][][][];
-}
-
-export interface MapSnapshot {
-	sources: SourceSnapshot[];
-	records: RecordSnapshot[];
-	/**
-	 * The map item this page came from. A new id is a new place. Zoom and
-	 * pan keep the id, so a later page must not move the indicator.
-	 */
-	dataSourceId?: string;
-}
-
 export interface EffectiveState {
 	scaleAvailable: boolean;
 	sourceAvailable: boolean;
@@ -132,12 +86,6 @@ export interface EffectiveState {
 export interface SelectionEntry {
 	key: CanonicalKey;
 	record?: RecordSnapshot;
-}
-
-export interface AvatarState {
-	position: LngLat;
-	orientation: number;
-	visualState: string;
 }
 
 export interface Viewpoint {

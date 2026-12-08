@@ -24,7 +24,7 @@ const FRONT_END_SRC_CSS = /Audiom-Front-End(?:-exb)?[\\/]src[\\/].+\.css$/
 const FRONT_END_SRC_MODULE_CSS = /Audiom-Front-End(?:-exb)?[\\/]src[\\/].+\.module\.css$/
 const FRONT_END_MODULE_CSS = /Audiom-Front-End(?:-exb)?[\\/].+\.module\.css$/
 const FRONT_END_NODE_MODULES_CSS = /Audiom-Front-End(?:-exb)?[\\/]node_modules[\\/].+\.css$/
-const FRONT_END_CODE = /(?:Audiom-Front-End(?:-exb)?|Audiom-Runtime|audiom-runtime|widgets[\\/]audiom)[\\/].+\.[cm]?[jt]sx?$/
+const FRONT_END_CODE = /(?:Audiom-Front-End(?:-exb)?|widgets[\\/]audiom)[\\/].+\.[cm]?[jt]sx?$/
 
 function hasBundledEntry (root) {
   return Boolean(root) && fs.existsSync(path.join(root, BUNDLED_ENTRY_RELATIVE))
@@ -61,22 +61,8 @@ function frontEndRoot () {
   return existingBundledCheckout(sibling) || sibling
 }
 
-function runtimeRoot () {
-  // The last working local compile used the sibling checkout. Front-End's
-  // node_modules link points there too. CI has no sibling, so the vendored
-  // copy under your-extensions is the fallback.
-  if (process.env.AUDIOM_RUNTIME_ROOT) {
-    const given = path.resolve(process.env.AUDIOM_RUNTIME_ROOT)
-    return fs.existsSync(path.join(given, 'factory.ts')) ? given : path.join(given, 'src')
-  }
-  const sibling = path.resolve(__dirname, '../../../../Audiom-Runtime/src')
-  if (fs.existsSync(path.join(sibling, 'factory.ts'))) return sibling
-  return path.resolve(__dirname, '../your-extensions/shared/audiom-runtime/src')
-}
-
 const frontEnd = frontEndRoot()
 const frontEndModules = path.join(frontEnd, 'node_modules')
-const runtimeSrc = runtimeRoot()
 const siblingFrontEnd = siblingFrontEndRoot()
 const bundledEntry = path.join(frontEnd, 'src', 'runtime', 'exbEntry.ts')
 const hostJsxRuntime = path.join(__dirname, 'host-jsx-runtime.js')
@@ -91,9 +77,6 @@ const layerloaderRule = path.join(
 )
 const exbEntry = resolveBundledEntry(bundledEntry)
 
-if (!fs.existsSync(path.join(runtimeSrc, 'factory.ts'))) {
-  throw new Error('Vendored Audiom runtime is missing: ' + runtimeSrc)
-}
 if (exbEntry === bundledEntry && !fs.existsSync(layerloaderRule)) {
   throw new Error(
     'Audiom Front-End dependencies are missing: ' + layerloaderRule +
@@ -133,28 +116,13 @@ function resolveBundledEntry (entry) {
   return missingEntryStub()
 }
 
-const runtimeRequests = {
-  '@xrnavigation/audiom-runtime/in-process': path.join(runtimeSrc, 'factory.ts'),
-  '@xrnavigation/audiom-runtime/contract': path.join(runtimeSrc, 'index.ts')
-}
-const transportSrc = path.join(runtimeSrc, 'transport.ts')
-if (fs.existsSync(transportSrc)) {
-  runtimeRequests['@xrnavigation/audiom-runtime/transport'] = transportSrc
-}
-
 console.log('Audiom webpack overlay')
 console.log('  front-end:', frontEnd)
-console.log('  runtime:', runtimeSrc)
 console.log('  entry:', exbEntry)
 
-/**
- * Front-End imports @xrnavigation/audiom-runtime. Its compiled dist omits
- * file extensions, which webpack 5 rejects, and a node_modules copy wins
- * over a resolve alias. Compile the vendored TypeScript instead.
- */
 function aliasAudiomRuntimeToSource (config) {
   if (!config.resolve) config.resolve = {}
-  config.resolve.alias = Object.assign({}, config.resolve.alias, runtimeRequests, {
+  config.resolve.alias = Object.assign({}, config.resolve.alias, {
     'audiom-front-end/runtime/exbEntry': exbEntry,
     'audiom-front-end/runtime/exbEntry$': exbEntry,
     // Markdown's debug helper otherwise resolves the Node build (tty, util, os).
@@ -193,13 +161,6 @@ function aliasAudiomRuntimeToSource (config) {
     config.resolve.extensions = ['.ts', '.tsx'].concat(extensions)
   }
   config.plugins = (config.plugins || []).concat([
-    new webpack.NormalModuleReplacementPlugin(
-      /^@xrnavigation\/audiom-runtime\/(in-process|contract|transport)$/,
-      (resource) => {
-        const replacement = runtimeRequests[resource.request]
-        if (replacement) resource.request = replacement
-      }
-    ),
     new webpack.NormalModuleReplacementPlugin(
       /^audiom-front-end\/runtime\/exbEntry$/,
       (resource) => {

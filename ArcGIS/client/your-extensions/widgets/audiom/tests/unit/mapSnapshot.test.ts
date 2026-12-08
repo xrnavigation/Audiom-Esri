@@ -1,4 +1,4 @@
-import { LayerDisposition } from '../../../../shared/audiom-runtime/src/types'
+import { LayerDisposition } from '../../src/runtime/host/types'
 import { snapshotFeaturesFromMapView, snapshotFromMapView } from '../../src/runtime/mapSnapshot'
 import { setMapModuleLoader } from '../../src/runtime/esriMapSurface'
 import { startBundledRuntime } from '../../src/runtime/bundledRuntime'

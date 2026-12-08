@@ -1,0 +1,5 @@
+{
+	"id": "widget-host-source-from-frontend",
+	"kind": "internal",
+	"reason": "The widget owns the protocol that drives the compiled program. It creates that runtime and passes the program the callbacks it needs."
+}

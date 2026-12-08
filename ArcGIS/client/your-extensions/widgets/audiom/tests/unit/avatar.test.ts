@@ -1,8 +1,8 @@
 import { primeBundledAudio, startBundledRuntime, unlockBundledAudio } from '../../src/runtime/bundledRuntime'
 import { setAudiomProgram, type AudiomProgram } from '../../src/runtime/audiomProgram'
-import type { AvatarState } from '../../../../shared/audiom-runtime/src/types'
+import type { AvatarState } from '../../src/runtime/host/types'
 import { mapPointFromScreen, setMapModuleLoader, showAvatar, type MountedMapSurface } from '../../src/runtime/esriMapSurface'
-import { createInProcessRuntime } from '../../../../shared/audiom-runtime/src/factory'
+import { createInProcessRuntime } from '../../src/runtime/host/factory'
 
 /** Stand-in for Audiom grid movement. Left and right slide sideways. */
 function gridProgram (host: { onAvatarChanged: (state: AvatarState) => Promise<unknown> }): AudiomProgram {

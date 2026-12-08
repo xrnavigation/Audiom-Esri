@@ -11,18 +11,14 @@ const path = require('path')
 const source = path.join(__dirname, 'widget-webpack-override.js')
 const installed = path.resolve(__dirname, '../../../../webpack/widget-webpack-override.js')
 const fakeFrontEnd = fs.mkdtempSync(path.join(require('os').tmpdir(), 'audiom-overlay-'))
-const fakeRuntime = path.join(fakeFrontEnd, 'runtime')
 fs.mkdirSync(path.join(fakeFrontEnd, 'src', 'runtime'), { recursive: true })
 fs.mkdirSync(path.join(fakeFrontEnd, 'node_modules', '@xrnavigation', 'layerloader', 'dist', 'browser', 'rules'), { recursive: true })
-fs.mkdirSync(fakeRuntime, { recursive: true })
 fs.writeFileSync(path.join(fakeFrontEnd, 'src', 'runtime', 'exbEntry.ts'), 'export {}\n')
-fs.writeFileSync(path.join(fakeRuntime, 'factory.ts'), 'export {}\n')
 fs.writeFileSync(
   path.join(fakeFrontEnd, 'node_modules', '@xrnavigation', 'layerloader', 'dist', 'browser', 'rules', 'mapboxRuleProcessor.js'),
   'export {}\n'
 )
 process.env.AUDIOM_FRONTEND_ROOT = fakeFrontEnd
-process.env.AUDIOM_RUNTIME_ROOT = fakeRuntime
 process.env.NODE_ENV = 'production'
 fs.copyFileSync(source, installed)
 const overlay = require(installed)
@@ -103,9 +99,6 @@ function loadOverlay (env) {
   if (!Object.prototype.hasOwnProperty.call(env, 'AUDIOM_FRONTEND_ROOT')) {
     delete childEnv.AUDIOM_FRONTEND_ROOT
   }
-  if (!Object.prototype.hasOwnProperty.call(env, 'AUDIOM_RUNTIME_ROOT')) {
-    delete childEnv.AUDIOM_RUNTIME_ROOT
-  }
   return spawnSync(process.execPath, ['-e', 'require(' + JSON.stringify(installed) + ')'], {
     cwd: path.resolve(__dirname, '../../../..'),
     env: childEnv,
@@ -120,8 +113,7 @@ assert.doesNotMatch(localOutput, /Set AUDIOM_FRONTEND_ROOT/)
 
 const named = fs.mkdtempSync(path.join(require('os').tmpdir(), 'audiom-overlay-missing-'))
 const namedLoad = loadOverlay({
-  AUDIOM_FRONTEND_ROOT: named,
-  AUDIOM_RUNTIME_ROOT: fakeRuntime
+  AUDIOM_FRONTEND_ROOT: named
 })
 assert.notStrictEqual(namedLoad.status, 0, 'a named checkout without the entry must fail the build')
 assert.match((namedLoad.stderr || '') + (namedLoad.stdout || ''), /Audiom Front-End entry is missing/)

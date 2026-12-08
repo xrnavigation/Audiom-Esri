@@ -124,7 +124,7 @@ export const contractJsonSchema = {
 				sourceId: { type: 'string' },
 				displayName: { type: 'string' },
 				geometryFamily: {
-					enum: [...geometryFamilies, null],
+					enum: [...geometryFamilies, null] as (GeometryFamily | null)[],
 				},
 				mapType: { type: 'string' },
 				rulesRef: { type: ['string', 'null'] },
