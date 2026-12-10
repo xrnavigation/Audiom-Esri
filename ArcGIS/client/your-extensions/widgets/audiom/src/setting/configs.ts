@@ -92,6 +92,12 @@ export interface IVisualBaseLayerConfig {
    * updates, and removes these entries. Missing means the layer was added by hand.
    */
   fromMap?: boolean
+
+  /**
+   * exportImage parameters copied from the live imagery layer. The embed sends
+   * them with every view export so a renderer or mosaic rule survives zoom.
+   */
+  exportParams?: Record<string, string>
 }
 
 /** Locked unless the layer was explicitly unlocked. */

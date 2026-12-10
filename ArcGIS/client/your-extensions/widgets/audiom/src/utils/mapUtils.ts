@@ -1,5 +1,6 @@
 import { AudiomSource, MapType } from "../../../../shared/audiom-client/AudiomSource";
 import { AudiomEmbedConfig, VisualBaseLayerType } from "../../../../shared/audiom-client/AudiomEmbedConfig";
+import { imageryExportParams } from "../../../../shared/audiom-client/imageService";
 import { StepSize } from "../../../../shared/audiom-client/StepSize";
 import { GeoQuad } from "../../../../shared/audiom-client/GeoQuad";
 import { Coordinates } from "../../../../shared/audiom-client/Coordinates";
@@ -271,7 +272,9 @@ export function getSourceLayerPairsFromEsriMap(
 }
 
 function getImageryLayers(map: __esri.Map): __esri.Collection<__esri.Layer> {
-  return map.allLayers.filter(layer => layer.type === LayerType.IMAGERY);
+  return map.allLayers.filter(layer =>
+    layer.type === LayerType.IMAGERY || layer.type === LayerType.IMAGERY_TILE
+  );
 }
 
 /** Imagery layer that can be imported as an image server base layer. */
@@ -281,6 +284,8 @@ export interface MapImageryLayer {
   /** Layer title, or id when the title is blank. */
   name?: string;
   visible: boolean;
+  /** Rendering, mosaic, and band parameters the viewer applies to each export. */
+  exportParams?: Record<string, string>;
 }
 
 /**
@@ -300,10 +305,12 @@ export function getMapImageryLayers(map: __esri.Map | null | undefined): MapImag
       return;
     }
     const name = layer.title?.trim() || layer.id?.trim() || undefined;
+    const exportParams = imageryExportParams(layer as Parameters<typeof imageryExportParams>[0]);
     layers.push({
       url,
       name,
-      visible: layer.visible !== false
+      visible: layer.visible !== false,
+      ...(exportParams ? { exportParams } : {})
     });
   });
   return layers;
@@ -346,7 +353,8 @@ export function toImageServerBaseLayer(layer: MapImageryLayer): IVisualBaseLayer
     visible: layer.visible,
     layerName: layer.name ?? '',
     layerNameLocked: !layer.name,
-    fromMap: true
+    fromMap: true,
+    exportParams: layer.exportParams
   };
 }
 
@@ -399,7 +407,8 @@ function mergeMatchedImageryLayer(
     position: undefined,
     layerName: keepName ? current.layerName : fresh.layerName,
     layerNameLocked: current.layerNameLocked ?? fresh.layerNameLocked,
-    visible: current.visible !== undefined ? current.visible : fresh.visible
+    visible: current.visible !== undefined ? current.visible : fresh.visible,
+    exportParams: fresh.exportParams
   };
 }
 
@@ -449,6 +458,7 @@ function toEmbedVisualBaseLayers(layers: IVisualBaseLayerConfig[]) {
     url: layer.url,
     type: layer.type ?? VisualBaseLayerType.Image,
     position: layer.position ? GeoQuad.parse(layer.position) : undefined,
+    exportParams: layer.exportParams,
     visible: layer.visible !== undefined ? layer.visible : true,
     layerName: layer.layerName?.trim() || undefined,
   }));
@@ -487,7 +497,7 @@ export function extractMapConfigFromEsriMap(mapId: string, mapViewManager?: MapV
   return mapConfigFromView(jimuMapView.view);
 }
 
-/** Center, zoom, title, and operational layers of a drawn Esri view. */
+/** Center, zoom, title, operational layers, and imagery of a drawn Esri view. */
 export function mapConfigFromView(view: {
   center?: { latitude?: number, longitude?: number }
   zoom?: number
@@ -506,6 +516,8 @@ export function mapConfigFromView(view: {
     filters?: IFilterConfig[];
     enabled?: boolean;
   }>;
+  /** Always present when a view is read, including an empty list. */
+  visualBaseLayers?: IVisualBaseLayerConfig[];
 } | null {
   if (!view?.map || !view.center) return null
   const center = view.center;

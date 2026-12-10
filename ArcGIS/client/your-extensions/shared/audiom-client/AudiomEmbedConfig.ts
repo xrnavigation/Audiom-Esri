@@ -3,9 +3,15 @@ import { StepSize } from './StepSize';
 import { AudiomSource, IAudiomSource } from './AudiomSource';
 import { GeoQuad, type IGeoQuad } from './GeoQuad';
 import { Coordinates } from './Coordinates';
-
-/** Largest exportImage dimension that stays under common ImageServer limits. */
-const EXPORT_IMAGE_MAX_SIZE = 4096;
+import {
+  hasCustomImageryRendering,
+  imageServiceDefinitionFrom,
+  isExtent,
+  serviceMaxImageSize,
+  snapshotExportUrl,
+  webMercatorTileTemplate,
+  type ServiceExtent
+} from './imageService';
 
 /**
  * Visual style options for map rendering
@@ -27,13 +33,16 @@ export enum FilterMode {
   Scan = 'scan'
 }
 
-// Type of base layer for visual map: either a static image overlay or an ArcGIS feature layer
+// Type of base layer for visual map: a static image, or a live ArcGIS image service
 export enum VisualBaseLayerType {
   // Static image overlay URL
   Image = 'image',
-  
-  // ArcGIS image feature layer
-  ImageServer = 'imageServer'
+
+  // ArcGIS ImageServer. The embed refetches exportImage for the current view.
+  ImageServer = 'imageServer',
+
+  // Cached ImageServer whose tile grid matches the Web Mercator pyramid.
+  ImageServerTiles = 'imageServerTiles'
 }
 
 /**
@@ -54,6 +63,30 @@ export interface IVisualBaseLayer {
 
   // Optional name for visual base layer if url prediction is not sufficient.  If not provided, a name will be generated from the URL.
   layerName?: string;
+
+  /**
+   * ImageServer root. Set when `url` is a static snapshot kept for an older
+   * embed that cannot refetch on zoom. The current embed uses this URL.
+   */
+  serviceUrl?: string;
+
+  /** `{z}/{y}/{x}` template when the service cache matches Web Mercator. */
+  tileTemplate?: string;
+
+  /** exportImage parameters that do not change with the view (rendering, mosaic, bands). */
+  exportParams?: Record<string, string>;
+
+  /** Largest exportImage edge the service accepts, already capped. */
+  maxImageSize?: number;
+
+  /** Tile edge in pixels. Only set for a Web Mercator tile template. */
+  tileSize?: number;
+
+  minZoom?: number;
+  maxZoom?: number;
+
+  /** Service copyright, shown with the overlay. */
+  attribution?: string;
 }
 
 /**
@@ -241,7 +274,15 @@ export class AudiomEmbedConfig implements IAudiomEmbedConfig {
       type: layer.type,
       position: layer.position ? GeoQuad.from(layer.position) : undefined,
       visible: layer.visible,
-      layerName: layer.layerName
+      layerName: layer.layerName,
+      serviceUrl: layer.serviceUrl,
+      tileTemplate: layer.tileTemplate,
+      exportParams: layer.exportParams,
+      maxImageSize: layer.maxImageSize,
+      tileSize: layer.tileSize,
+      minZoom: layer.minZoom,
+      maxZoom: layer.maxZoom,
+      attribution: layer.attribution
     }));
     this.allowedOrigins = config.allowedOrigins;
     this.additionalParams = config.additionalParams;
@@ -270,9 +311,9 @@ export class AudiomEmbedConfig implements IAudiomEmbedConfig {
 
   /**
    * Convert configuration to query parameters as key-value pairs.
-   * ImageServer feature layers are passed through unchanged. Call
-   * {@link resolveVisualBaseLayers} first when those layers should become
-   * exportable image URLs.
+   * ImageServer layers are passed through unchanged. Call
+   * {@link resolveVisualBaseLayers} first so each one carries a geographic
+   * extent and, when the service allows it, a live export or tile template.
    */
   toQueryParams(): Record<string, string> {
     const params: Record<string, string> = {};
@@ -353,6 +394,34 @@ export class AudiomEmbedConfig implements IAudiomEmbedConfig {
         if (layer.position) {
           params[`visualbaselayerposition${index}`] = layer.position.toString();
         }
+        if (layer.type && layer.type !== VisualBaseLayerType.Image) {
+          params[`visualbaselayertype${index}`] = layer.type;
+        }
+        if (layer.serviceUrl) {
+          params[`visualbaselayerservice${index}`] = layer.serviceUrl;
+        }
+        if (layer.tileTemplate) {
+          params[`visualbaselayertiles${index}`] = layer.tileTemplate;
+        }
+        if (layer.maxImageSize) {
+          params[`visualbaselayermaxsize${index}`] = String(layer.maxImageSize);
+        }
+        if (layer.exportParams && Object.keys(layer.exportParams).length > 0) {
+          params[`visualbaselayerparams${index}`] = JSON.stringify(layer.exportParams);
+        }
+        if (layer.tileSize) {
+          params[`visualbaselayertilesize${index}`] = String(layer.tileSize);
+        }
+        if (layer.minZoom !== undefined) {
+          params[`visualbaselayerminzoom${index}`] = String(layer.minZoom);
+        }
+        if (layer.maxZoom !== undefined) {
+          params[`visualbaselayermaxzoom${index}`] = String(layer.maxZoom);
+        }
+        const attribution = layer.attribution?.trim();
+        if (attribution) {
+          params[`visualbaselayerattribution${index}`] = attribution;
+        }
       });
     }
     if (this.allowedOrigins) {
@@ -372,9 +441,13 @@ export class AudiomEmbedConfig implements IAudiomEmbedConfig {
   }
 
   /**
-   * Replace ImageServer feature layers with a public exportImage URL and a
-   * geographic position. Static image layers are left unchanged. Layers that
-   * cannot be exported are omitted rather than passed through as service URLs.
+   * Attach a geographic extent to each ImageServer layer and choose how the
+   * embed should draw it. A Web Mercator cache with no client rendering rule
+   * becomes a tile template. Otherwise the service URL is kept so the embed
+   * can call exportImage for the current view. The url remains a full-extent
+   * snapshot when that export works, so an older embed still shows a picture.
+   * A failed export probe does not drop the layer: the embed still receives
+   * the service URL and extent.
    */
   async resolveVisualBaseLayers(): Promise<void> {
     if (!this.visualBaseLayers?.length) {
@@ -390,13 +463,13 @@ export class AudiomEmbedConfig implements IAudiomEmbedConfig {
         continue;
       }
 
-      // Image layers are already resolved, so just copy them
-      if ((layer.type ?? VisualBaseLayerType.Image) !== VisualBaseLayerType.ImageServer) {
+      // A static image, or an image service that was already resolved.
+      const alreadyResolved = Boolean(layer.serviceUrl || layer.tileTemplate);
+      if (alreadyResolved || (layer.type ?? VisualBaseLayerType.Image) !== VisualBaseLayerType.ImageServer) {
         resolved.push(layer);
         continue;
       }
 
-      // convert ImageServer layers to images 
       const imageLayer = await resolveImageServiceLayer(layer);
       if (imageLayer) {
         resolved.push(imageLayer);
@@ -425,43 +498,28 @@ export class AudiomEmbedConfig implements IAudiomEmbedConfig {
   }
 }
 
-interface ServiceExtent {
-  xmin: number;
-  ymin: number;
-  xmax: number;
-  ymax: number;
-  spatialReference?: { wkid?: number; latestWkid?: number; wkt?: string };
-}
-
-interface ImageServiceDefinition {
-  extent?: ServiceExtent;
-  spatialReference?: ServiceExtent['spatialReference'];
-  capabilities?: string;
-  pixelSizeX?: number;
-  pixelSizeY?: number;
-  maxImageWidth?: number;
-  maxImageHeight?: number;
-}
-
 /**
- * Turn an ImageServer URL into a static overlay the embed can fetch.
+ * Turn an ImageServer URL into a live overlay the embed can refetch.
  * `capabilities` is not a reliable Export Image signal, so a small export is
- * probed. The returned URL is public; a blob URL cannot cross into the iframe.
+ * probed. The snapshot URL is public; a blob URL cannot cross into the iframe.
  */
 async function resolveImageServiceLayer(layer: IVisualBaseLayer): Promise<IVisualBaseLayer | undefined> {
-  const serviceUrl = layer.url.replace(/\/+$/, '');
-  if (!/\/ImageServer$/i.test(serviceUrl)) {
+  const sourceUrl = layer.serviceUrl || layer.url;
+  const queryAt = sourceUrl.indexOf('?');
+  const path = (queryAt === -1 ? sourceUrl : sourceUrl.slice(0, queryAt)).replace(/\/+$/, '');
+  const serviceUrl = queryAt === -1 ? path : `${path}${sourceUrl.slice(queryAt)}`;
+  if (!/\/ImageServer$/i.test(path)) {
     return undefined;
   }
 
-  let info: { definition?: ImageServiceDefinition };
+  let definition: ReturnType<typeof imageServiceDefinitionFrom>;
   try {
-    info = await ServiceManager.getInstance().fetchServiceInfo(serviceUrl);
+    const info = await ServiceManager.getInstance().fetchServiceInfo(serviceUrl);
+    definition = imageServiceDefinitionFrom(info?.definition);
   } catch {
     return undefined;
   }
 
-  const definition = info?.definition;
   const extent = definition?.extent;
   if (!isExtent(extent)) {
     return undefined;
@@ -475,61 +533,51 @@ async function resolveImageServiceLayer(layer: IVisualBaseLayer): Promise<IVisua
     return undefined;
   }
 
-  const exportUrl = buildExportImageUrl(serviceUrl, extent, wkid, definition);
-  if (!await canExportImage(exportUrl)) {
-    return undefined;
-  }
-
   const position = await extentToGeoQuad(extent, wkid);
   if (!position) {
     return undefined;
   }
 
+  let exportUrl: string | undefined;
+  try {
+    exportUrl = snapshotExportUrl(serviceUrl, extent, wkid, definition, layer.exportParams);
+  } catch {
+    exportUrl = undefined;
+  }
+  const canExport = exportUrl ? await canExportImage(exportUrl) : false;
+  const tiles = hasCustomImageryRendering(layer.exportParams)
+    ? undefined
+    : webMercatorTileTemplate(serviceUrl, definition);
+  // A failed probe is not proof the embed cannot draw. CORS, a token, or a
+  // JSON body the probe does not recognize must not drop the layer. The embed
+  // still has the service and its extent, and requests exportImage itself.
+
+  const attribution = definition?.copyrightText?.trim() || undefined;
+  if (tiles) {
+    return {
+      url: canExport && exportUrl ? exportUrl : serviceUrl,
+      serviceUrl,
+      type: VisualBaseLayerType.ImageServerTiles,
+      tileTemplate: tiles.url,
+      tileSize: tiles.tileSize,
+      minZoom: tiles.minZoom,
+      maxZoom: tiles.maxZoom,
+      position,
+      layerName: layer.layerName,
+      attribution
+    };
+  }
+
   return {
-    url: exportUrl,
-    type: VisualBaseLayerType.Image,
+    url: exportUrl ?? serviceUrl,
+    serviceUrl,
+    type: VisualBaseLayerType.ImageServer,
     position,
-    layerName: layer.layerName
+    layerName: layer.layerName,
+    exportParams: layer.exportParams,
+    maxImageSize: serviceMaxImageSize(definition),
+    attribution
   };
-}
-
-function positive(value: number | undefined): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
-}
-
-function isExtent(extent: ServiceExtent | null | undefined): extent is ServiceExtent {
-  return !!extent
-    && Number.isFinite(extent.xmin)
-    && Number.isFinite(extent.ymin)
-    && Number.isFinite(extent.xmax)
-    && Number.isFinite(extent.ymax)
-    && extent.xmax > extent.xmin
-    && extent.ymax > extent.ymin;
-}
-
-function buildExportImageUrl(
-  serviceUrl: string,
-  extent: ServiceExtent,
-  wkid: number,
-  definition?: ImageServiceDefinition
-): string {
-  const pixelSizeX = positive(definition?.pixelSizeX) ?? 1;
-  const pixelSizeY = positive(definition?.pixelSizeY) ?? pixelSizeX;
-  const maxWidth = Math.min(positive(definition?.maxImageWidth) ?? EXPORT_IMAGE_MAX_SIZE, EXPORT_IMAGE_MAX_SIZE);
-  const maxHeight = Math.min(positive(definition?.maxImageHeight) ?? EXPORT_IMAGE_MAX_SIZE, EXPORT_IMAGE_MAX_SIZE);
-  const sourceWidth = (extent.xmax - extent.xmin) / pixelSizeX;
-  const sourceHeight = (extent.ymax - extent.ymin) / pixelSizeY;
-  const scale = Math.min(1, maxWidth / sourceWidth, maxHeight / sourceHeight);
-  const size = `${Math.max(1, Math.round(sourceWidth * scale))},${Math.max(1, Math.round(sourceHeight * scale))}`;
-  const params = new URLSearchParams({
-    bbox: `${extent.xmin},${extent.ymin},${extent.xmax},${extent.ymax}`,
-    bboxSR: String(wkid),
-    imageSR: String(wkid),
-    size,
-    format: 'png',
-    f: 'image'
-  });
-  return `${serviceUrl}/exportImage?${params.toString()}`;
 }
 
 /** Confirm the operation returns an image. A JSON error body means it does not. */
