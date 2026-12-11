@@ -717,6 +717,12 @@ function logRuntimeFailure (error: unknown): void {
  * position and heading (#2152). The widget draws the indicator on the Esri
  * map, so the region's own content stays focusable and readable by screen
  * readers but is not drawn. The map controls are portalled into the region.
+ * The region's legend (data-audiom-legend: Levels and Data Sources) is drawn
+ * at the map's top left, where the Audiom map draws it.
+ *
+ * The region covers the Esri map and is focusable (tabindex -1), so the
+ * [tabindex] rule would let it take every click, drag and wheel. It lets them
+ * through to the Esri map; its legend and map controls still take theirs.
  */
 const RUNTIME_OVERLAY_CSS = `
 .audiom-runtime-overlay button,
@@ -730,9 +736,14 @@ const RUNTIME_OVERLAY_CSS = `
 .audiom-runtime-overlay aside { pointer-events: auto; }
 .audiom-runtime-overlay { background: transparent; }
 .audiom-runtime-overlay [data-audiom-viewer] { background-color: transparent !important; }
-.audiom-runtime-overlay [id$="-visual-map"] > :not(.audiom-map-controls) {
+.audiom-runtime-overlay [id$="-visual-map"] { pointer-events: none; }
+.audiom-runtime-overlay [id$="-visual-map"] > :not(.audiom-map-controls):not(:has([data-audiom-legend])),
+.audiom-runtime-overlay [id$="-visual-map"] > :has([data-audiom-legend]) > :not([data-audiom-legend]) {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
   clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+.audiom-runtime-overlay [data-audiom-legend] {
+  position: absolute; top: 0.5rem; left: 0.5rem; z-index: 3; pointer-events: auto;
 }
 `
 
