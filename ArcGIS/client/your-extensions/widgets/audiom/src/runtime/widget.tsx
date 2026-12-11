@@ -16,6 +16,7 @@ import MessagePopup, { MessageType } from './components/MessagePopup'
 import { JimuConfig } from '../utils/JimuConfig'
 
 import { bundledStatus, paintAudiomStyles, restoreAudiomStyles, startBundledRuntime, type BundledRuntimeHandle, type PointFeature, type RuntimeStyle } from './bundledRuntime'
+import { bundledStatusLine } from './statusLine'
 import { VectorStyleMode } from './audiomSymbols'
 import { snapshotFeaturesFromMapView, type MapSnapshot, type SnapshotMapTypeHint } from './mapSnapshot'
 import { resolveRulesFileUrl } from './rulesStyle'
@@ -647,10 +648,12 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
         </div>
         {!needsMapSource && (
         <p className="sr-only" role="status">
-          {avatar
-            ? `Position ${avatar.longitude.toFixed(3)}, ${avatar.latitude.toFixed(3)}. Heading ${Math.round(avatar.heading)} degrees.`
-            : mapLabel}
-          {runtimeStatus ? `. ${runtimeStatus}` : ''}
+          {bundledStatusLine(
+            avatar
+              ? `Position ${avatar.longitude.toFixed(3)}, ${avatar.latitude.toFixed(3)}. Heading ${Math.round(avatar.heading)} degrees.`
+              : mapLabel,
+            runtimeStatus
+          )}
         </p>
         )}
       </div>
