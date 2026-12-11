@@ -7,55 +7,76 @@ const liveUrl = `${ORIGIN}/experience/${APP_ID}/`
 const LEVELS_SOURCE = '19c06d1cbaf-layer-5'
 const UNITS_SOURCE = '19c06d1cbaf-layer-6'
 
-async function compassAxis (compass, axis) {
-  const value = await compass.evaluate((node, name) => Number.parseFloat(node.style[name]), axis)
-  if (!Number.isFinite(value)) throw new Error(`compass has no style.${axis}`)
-  return value
+/** The runtime's keyboard control: the avatar button in its map region. */
+function audioMap (page) {
+  return page.locator('[id$="-map-button-container"] button')
 }
 
-async function expectOneStep (compass, key, axis) {
-  await compass.focus()
-  const before = await compassAxis(compass, axis)
-  await compass.press(key)
-  await expect.poll(async () => Math.abs((await compassAxis(compass, axis)) - before), {
-    timeout: 10000
-  }).toBeGreaterThan(1)
-  const delta = Math.abs((await compassAxis(compass, axis)) - before)
-  expect(delta).toBeLessThan(4)
+/** The runtime's line of position and heading, e.g. "Coordinates (x, y): -117.194688, 34.056699; Orientation (degrees): 0". */
+async function avatarLine (page) {
+  const text = await page.locator('p').filter({ hasText: 'Coordinates (x, y)' }).textContent()
+  const match = /:\s*(-?[\d.]+),\s*(-?[\d.]+);.*:\s*(-?[\d.]+)\s*$/.exec(text || '')
+  if (!match) throw new Error(`no avatar line in "${text}"`)
+  return { x: Number(match[1]), y: Number(match[2]), heading: Number(match[3]) }
 }
 
-async function expandMenus (page) {
-  const toggle = page.getByRole('button', { name: /^(Show|Hide) Menus$/ })
-  await expect(toggle).toBeVisible()
-  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
-  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
-}
-
-async function collapseMenus (page) {
-  const toggle = page.getByRole('button', { name: /^(Show|Hide) Menus$/ })
-  if ((await toggle.getAttribute('aria-expanded')) === 'true') await toggle.click()
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+/** The Esri view and its feature layers, read from Experience Builder's map view manager. */
+async function esriView (page) {
+  return page.evaluate(() => {
+    const manager = window._mapViewManager
+    const view = manager.getJimuMapViewById(manager.getAllJimuMapViewIds()[0]).view
+    const layers = {}
+    for (const layer of view.map.allLayers.toArray()) {
+      if (layer.type === 'feature') layers[layer.id] = layer.visible
+    }
+    return { x: view.center.longitude, y: view.center.latitude, zoom: view.zoom, layers }
+  })
 }
 
 function speechLog (page) {
-  return page.locator('ol[id$="speech-log"]')
+  return page.getByRole('complementary', { name: 'Message history' })
 }
 
 async function openSpeechLog (page) {
-  await expandMenus(page)
-  const toggle = page.getByRole('button', { name: /Speech Log/ })
-  if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click()
+  const toggle = page.getByRole('button', { name: 'Message history' })
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
   await expect(speechLog(page)).toBeVisible()
+}
+
+/** Press a key on the audio map control, where the runtime's keymap listens. */
+async function pressOnMap (page, key) {
+  await audioMap(page).focus()
+  await page.keyboard.press(key)
+}
+
+async function openMainMenu (page) {
+  const toggle = page.getByRole('button', { name: /^(Show|Hide) Menus$/ })
+  if ((await toggle.textContent()).trim() === 'Show Menus') await toggle.click()
+  // A submenu has a Back button, or a Back item (Map display options).
+  const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
+  const back = sidebar.getByRole('button', { name: 'Back' }).or(sidebar.getByRole('menuitem', { name: 'Back' }))
+  while (await back.count()) await back.first().click()
+  await expect(page.getByRole('menuitem', { name: 'Layers', exact: true })).toBeVisible()
+}
+
+async function openLegendSection (page, id) {
+  const toggle = page.locator(`#legend-toggle-${id}`)
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
 }
 
 test.describe.serial('bundled widget live window', () => {
   let page
 
   test.beforeAll(async ({ browser }) => {
-    const context = await browser.newContext({ ignoreHTTPSErrors: true })
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })
     page = await context.newPage()
     await page.goto(liveUrl, { waitUntil: 'domcontentloaded' })
     await expect(page.locator('#audiom-esri-map')).toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: /layers\)\. ready$/ })).toHaveCount(1)
+    // Experience Builder warns that the fixture names a newer version; the banner covers the header.
+    const versionAlert = page.getByRole('alert').filter({ hasText: 'higher version' })
+    if (await versionAlert.count()) await versionAlert.getByRole('button', { name: 'Close' }).click()
     await expect(page.locator('iframe[name="audiom"]')).toHaveCount(0)
     await expect(page.getByText('This item is not published.')).toHaveCount(0)
     expect(page.url()).not.toContain('draft=true')
@@ -65,209 +86,234 @@ test.describe.serial('bundled widget live window', () => {
     await page.context().close()
   })
 
-  test('mounts the bundled map and its header, not an embed iframe', async () => {
+  test('mounts the runtime viewer over the Esri map, not an embed iframe', async () => {
+    await expect(page.getByRole('status').first()).toHaveText('Using the existing map (5 layers). ready')
     await expect(page.getByRole('button', { name: 'Audiom navigation indicator' })).toBeVisible()
-    await expect(page.getByRole('status').first()).toContainText(/Position -117\.195, 34\.057\. Heading \d+ degrees/)
-    await expect(page.getByRole('button', { name: 'Enable sounds and skip to map' })).toBeVisible()
-    await expect(page.getByRole('button', { name: /Global Sounds/ })).toBeVisible()
-    await expect(page.getByRole('button', { name: /Speech Log/ })).toBeVisible()
-    await expect(page.getByRole('button', { name: /Switch to (light|dark) mode/ })).toBeVisible()
-    await expect(page.getByRole('button', { name: /^(Show|Hide) Menus$/ })).toBeVisible()
-    await expect(page.getByRole('link', { name: /Powered by/ })).toHaveAttribute('href', 'https://audiom.net')
-    await expect(page.getByRole('link', { name: 'Audiom', exact: true })).toHaveAttribute('href', 'https://xrnavigation.io')
+    const header = page.getByRole('region', { name: 'Audio Map' })
+    for (const name of ['Enable sounds and skip to map', 'Instructions', 'Enable Global Sounds', 'Message history', 'Switch to dark mode']) {
+      await expect(header.getByRole('button', { name, exact: true })).toBeVisible()
+    }
+    for (const name of ['Zoom in', 'Zoom out', 'Reset bearing to north', 'Enter fullscreen', 'Recenter map on avatar']) {
+      await expect(page.getByRole('button', { name })).toBeVisible()
+    }
+    await expect(page.getByRole('button', { name: 'Hide Menus' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Powered by Audiom' })).toHaveAttribute('href', 'https://audiom.net')
+    const line = await avatarLine(page)
+    expect(line.x).toBeCloseTo(-117.1947, 3)
+    expect(line.y).toBeCloseTo(34.0567, 3)
   })
 
-  test('the theme toggle switches the embed theme and can switch back', async () => {
-    const toLight = page.getByRole('button', { name: 'Switch to light mode' })
-    await toLight.click()
-    await expect(page.locator('#audiom-embed')).toHaveAttribute('data-theme', 'light')
+  test('the theme toggle switches the viewer theme and can switch back', async () => {
+    const themed = page.locator('[data-theme]').first()
+    await expect(themed).toHaveAttribute('data-theme', 'light')
     await page.getByRole('button', { name: 'Switch to dark mode' }).click()
-    await expect(page.locator('#audiom-embed')).toHaveAttribute('data-theme', 'dark')
+    await expect(themed).toHaveAttribute('data-theme', 'dark')
+    await page.getByRole('button', { name: 'Switch to light mode' }).click()
+    await expect(themed).toHaveAttribute('data-theme', 'light')
   })
 
-  test('enable sounds focuses the compass and the mute button toggles', async () => {
-    await page.getByRole('button', { name: 'Enable sounds and skip to map' }).click()
-    await expect(page.getByRole('button', { name: 'Audiom navigation indicator' })).toBeFocused()
-    const mute = page.getByRole('button', { name: 'Mute Global Sounds' })
-    await expect(mute).toHaveAttribute('aria-pressed', 'true')
-    await mute.click()
-    await expect(page.getByRole('button', { name: 'Enable Global Sounds' })).toHaveAttribute('aria-pressed', 'false')
+  test('enable sounds focuses the audio map and the mute button toggles', async () => {
+    // A mouse click can land on the skip link that shows over this button while it has focus.
+    await page.getByRole('button', { name: 'Enable sounds and skip to map' }).focus()
+    await page.keyboard.press('Enter')
+    await expect(audioMap(page)).toBeFocused()
+    await expect(audioMap(page)).toHaveText('Audio map is on')
+    await page.getByRole('button', { name: 'Mute Global Sounds' }).click()
+    await expect(page.getByRole('button', { name: 'Enable Global Sounds' })).toBeVisible()
+    await page.getByRole('button', { name: 'Enable Global Sounds' }).click()
+    await expect(page.getByRole('button', { name: 'Mute Global Sounds' })).toBeVisible()
   })
 
-  test('each arrow moves the compass once', async () => {
-    const compass = page.getByRole('button', { name: 'Audiom navigation indicator' })
-    await expectOneStep(compass, 'ArrowRight', 'left')
-    await expectOneStep(compass, 'ArrowLeft', 'left')
-    await expectOneStep(compass, 'ArrowUp', 'top')
-    await expectOneStep(compass, 'ArrowDown', 'top')
+  test('each arrow moves the avatar one step, and the Esri map follows', async () => {
+    const steps = [['ArrowUp', 'y', 1], ['ArrowRight', 'x', 1], ['ArrowDown', 'y', -1], ['ArrowLeft', 'x', -1]]
+    for (const [key, axis, sign] of steps) {
+      const before = await avatarLine(page)
+      const viewBefore = await esriView(page)
+      await pressOnMap(page, key)
+      await expect.poll(async () => sign * ((await avatarLine(page))[axis] - before[axis])).toBeGreaterThan(0.000005)
+      const moved = Math.abs((await avatarLine(page))[axis] - before[axis])
+      // One step is a metre: about 0.00001 degrees here.
+      expect(moved).toBeLessThan(0.00005)
+      await expect.poll(async () => sign * ((await esriView(page))[axis] - viewBefore[axis])).toBeGreaterThan(0)
+    }
   })
 
-  test('the main menu lists the commands the embed host implements', async () => {
-    await expect(page.locator('#legend-toggle-levels')).toBeVisible()
-    await expandMenus(page)
-    const names = ['Layers', 'Levels', 'Language', 'Settings', 'Scan', 'Grid View', 'Export map']
+  test('shift arrow turns and does not step', async () => {
+    const before = await avatarLine(page)
+    await pressOnMap(page, 'Shift+ArrowRight')
+    await expect.poll(async () => (await avatarLine(page)).heading).not.toBe(before.heading)
+    const after = await avatarLine(page)
+    expect(after.x).toBe(before.x)
+    expect(after.y).toBe(before.y)
+    await openSpeechLog(page)
+    await expect(speechLog(page)).toContainText('degrees')
+  })
+
+  test('walking names the rooms in the speech log', async () => {
+    await openSpeechLog(page)
+    await expect(speechLog(page)).toContainText(/L1 \w+.*Level 1/)
+  })
+
+  test('the main menu lists the commands the runtime implements', async () => {
+    await openMainMenu(page)
+    await expect(page.getByRole('complementary', { name: 'Sidebar' })).toBeVisible()
+    const names = ['Layers', 'Levels', 'Language', 'Settings', 'Scan', 'Grid View', 'Export map', 'Learn Sounds', 'Map display options']
     for (const name of names) {
       await expect(page.getByRole('menuitem', { name, exact: true })).toHaveCount(1)
     }
     await expect(page.getByRole('menuitem', { name: /Configure Audiom/ })).toHaveCount(1)
-    await expect(page.getByRole('complementary', { name: 'Sidebar' })).toBeVisible()
   })
 
   test('language, learn sounds, and settings open and go back', async () => {
-    await expandMenus(page)
+    const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
+    await openMainMenu(page)
     await page.getByRole('menuitem', { name: 'Language', exact: true }).click()
     await expect(page.getByRole('menuitem', { name: 'English' })).toBeVisible()
-    await page.getByRole('button', { name: 'Back' }).click()
+    await sidebar.getByRole('button', { name: 'Back' }).click()
 
     await page.getByRole('menuitem', { name: 'Learn Sounds' }).click()
-    await expect(page.getByRole('menuitem', { name: /UI Sounds/ })).toBeVisible()
-    await page.getByRole('button', { name: 'Back' }).click()
+    await expect(page.getByRole('menuitem', { name: 'UI Sounds' })).toBeVisible()
+    await sidebar.getByRole('button', { name: 'Back' }).click()
 
     await page.getByRole('menuitem', { name: 'Settings', exact: true }).click()
-    await expect(page.getByText('Audio Settings')).toBeVisible()
-    await page.getByRole('button', { name: 'Back' }).click()
+    await expect(sidebar.getByRole('heading', { name: 'Audio Settings' })).toBeVisible()
+    await sidebar.getByRole('button', { name: 'Back' }).click()
+    await expect(page.getByRole('menuitem', { name: 'Layers', exact: true })).toBeVisible()
+  })
+
+  test('map display options render', async () => {
+    await openMainMenu(page)
+    await page.getByRole('menuitem', { name: 'Map display options' }).click()
+    await expect(page.getByText('The menu failed to render')).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'Screen layout' })).toBeVisible()
+    await openMainMenu(page)
+  })
+
+  test('the Layers and Levels menu items open their legend sections', async () => {
+    await openMainMenu(page)
+    await page.getByRole('menuitem', { name: 'Layers', exact: true }).click()
+    await expect(page.locator('#legend-toggle-sources')).toHaveAttribute('aria-expanded', 'true')
+    await openMainMenu(page)
+    await page.getByRole('menuitem', { name: 'Levels', exact: true }).click()
+    await expect(page.locator('#legend-toggle-levels')).toHaveAttribute('aria-expanded', 'true')
   })
 
   test('wired keys speak or open the controls they own', async () => {
     await openSpeechLog(page)
-    await page.locator('#audiom-esri-map').focus()
-    await page.keyboard.press('t')
+    await pressOnMap(page, 't')
     await expect(speechLog(page)).toContainText('No data to display')
-    await page.keyboard.press('g')
+    await pressOnMap(page, 'g')
     await expect(speechLog(page)).toContainText('Grid mode')
-    await page.keyboard.press('p')
+    await pressOnMap(page, 'p')
     await expect(speechLog(page)).toContainText(/Playing ambient sounds|Stopping Ambient sounds/)
-    await page.keyboard.press('Shift+R')
+    await pressOnMap(page, 'Shift+R')
     await expect(speechLog(page)).toContainText('You are not on a route.')
 
-    await page.keyboard.press('h')
-    const help = page.locator('dialog').filter({ hasText: 'Tutorial and Keyboard Help' })
+    await pressOnMap(page, 'h')
+    const help = page.getByRole('dialog', { name: 'Tutorial and Keyboard Help' })
     await expect(help).toBeVisible()
     await help.getByRole('button', { name: 'Close' }).click()
     await expect(help).toBeHidden()
 
-    await page.keyboard.press('m')
-    await expect.poll(async () => page.getByRole('menuitem').count()).toBeGreaterThan(0)
-    await page.locator('#sidebar').press('Escape')
+    await pressOnMap(page, 'm')
+    await expect(page.getByRole('menuitem', { name: 'Filter objects' })).toBeVisible()
+    await page.keyboard.press('Escape')
   })
 
   test('y opens Data Sources after the section is collapsed', async () => {
-    await collapseMenus(page)
     const sources = page.locator('#legend-toggle-sources')
-    await expect(sources).toBeVisible()
     if ((await sources.getAttribute('aria-expanded')) === 'true') await sources.click()
     await expect(sources).toHaveAttribute('aria-expanded', 'false')
-    await page.locator('#audiom-esri-map').focus()
-    await page.keyboard.press('y')
+    await pressOnMap(page, 'y')
     await expect(sources).toHaveAttribute('aria-expanded', 'true')
+    await expect(speechLog(page)).not.toContainText('Map has one data source only.')
   })
 
-  test('the layer eye hides Units and can show them again', async () => {
-    const sources = page.locator('#legend-toggle-sources')
-    if ((await sources.getAttribute('aria-expanded')) !== 'true') await sources.click()
+  test('the layer toggle hides Units on the Esri map and can show them again', async () => {
+    await openLegendSection(page, 'sources')
     const units = page.locator(`[data-source-name="${UNITS_SOURCE}"]`)
     await expect(units).toBeVisible()
-    if ((await units.getAttribute('aria-checked')) !== 'true') await units.click()
+    await expect(units).toHaveAttribute('aria-checked', 'true')
     await units.click()
     await expect(units).toHaveAttribute('aria-checked', 'false')
+    await expect.poll(async () => (await esriView(page)).layers[UNITS_SOURCE]).toBe(false)
     await units.click()
     await expect(units).toHaveAttribute('aria-checked', 'true')
+    await expect.poll(async () => (await esriView(page)).layers[UNITS_SOURCE]).toBe(true)
   })
 
   test('hiding Levels does not remove the floor list', async () => {
-    const levelsToggle = page.locator('#legend-toggle-levels')
-    if ((await levelsToggle.getAttribute('aria-expanded')) !== 'true') await levelsToggle.click()
-    const radios = page.locator('input[name="level"]')
-    await expect.poll(async () => radios.count()).toBeGreaterThan(1)
+    await openLegendSection(page, 'sources')
     const levels = page.locator(`[data-source-name="${LEVELS_SOURCE}"]`)
-    const wasChecked = await levels.getAttribute('aria-checked')
-    if (wasChecked === 'true') await levels.click()
-    await expect.poll(async () => radios.count()).toBeGreaterThan(1)
-    if ((await levels.getAttribute('aria-checked')) !== 'true') await levels.click()
+    await expect(levels).toHaveAttribute('aria-checked', 'true')
+    await levels.click()
+    await expect(levels).toHaveAttribute('aria-checked', 'false')
+    await openLegendSection(page, 'levels')
+    await expect(page.getByRole('radiogroup', { name: 'Levels' }).getByRole('radio')).toHaveCount(3)
+    await openLegendSection(page, 'sources')
+    await levels.click()
     await expect(levels).toHaveAttribute('aria-checked', 'true')
   })
 
   test('selecting another floor checks that floor and clears the previous one', async () => {
+    await openLegendSection(page, 'levels')
+    const group = page.getByRole('radiogroup', { name: 'Levels' })
+    await expect(group.getByRole('radio', { name: 'Level 1' })).toBeChecked()
+    await group.getByText('Level 2', { exact: true }).click()
+    await expect(group.getByRole('radio', { name: 'Level 2' })).toBeChecked()
+    await expect(group.getByRole('radio', { name: 'Level 1' })).not.toBeChecked()
+    await group.getByText('Level 1', { exact: true }).click()
+    await expect(group.getByRole('radio', { name: 'Level 1' })).toBeChecked()
+  })
+
+  test('the floor key focuses a level', async () => {
     const levels = page.locator('#legend-toggle-levels')
-    if ((await levels.getAttribute('aria-expanded')) !== 'true') await levels.click()
-    const radios = page.locator('input[name="level"]')
-    await expect.poll(async () => radios.count()).toBeGreaterThan(1)
-    const checked = page.locator('input[name="level"]:checked')
-    const previousId = await checked.getAttribute('id')
-    const next = radios.nth(1)
-    const nextId = await next.getAttribute('id')
-    const target = nextId === previousId ? radios.nth(0) : next
-    const targetId = await target.getAttribute('id')
-    await page.locator(`label[for="${targetId}"]`).click()
-    await expect(target).toBeChecked()
-    if (previousId && previousId !== targetId) {
-      await expect(page.locator(`#${previousId}`)).not.toBeChecked()
-    }
+    if ((await levels.getAttribute('aria-expanded')) === 'true') await levels.click()
+    await pressOnMap(page, 'l')
+    await expect(levels).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.getByRole('radiogroup', { name: 'Levels' }).getByRole('radio', { name: 'Level 1' })).toBeFocused()
   })
 
-  test('turning sounds back on does not wait for unlock', async () => {
-    await page.getByRole('button', { name: 'Enable Global Sounds' }).click()
-    await expect(page.getByRole('button', { name: 'Mute Global Sounds' })).toHaveAttribute('aria-pressed', 'true')
-  })
-
-  test('the speech log button opens the sidebar', async () => {
-    await collapseMenus(page)
-    const logButton = page.getByRole('button', { name: /Speech Log/ })
-    if ((await logButton.getAttribute('aria-pressed')) === 'true') await logButton.click()
-    await logButton.click()
-    await expect(page.getByRole('button', { name: /^(Show|Hide) Menus$/ })).toHaveAttribute('aria-expanded', 'true')
-    await expect(speechLog(page)).toBeVisible()
-  })
-
-  test('shift arrow turns and does not step', async () => {
-    const compass = page.getByRole('button', { name: 'Audiom navigation indicator' })
+  test('step size, briefing, sonar, road following, and encounter volume speak', async () => {
     await openSpeechLog(page)
-    await compass.focus()
-    const before = await compassAxis(compass, 'left')
-    await compass.press('Shift+ArrowRight')
-    await expect(speechLog(page)).toContainText('degrees')
-    expect(Math.abs((await compassAxis(compass, 'left')) - before)).toBeLessThan(1)
-  })
-
-  test('step size, briefing, sonar, and road following speak', async () => {
-    await openSpeechLog(page)
-    await page.locator('#audiom-esri-map').focus()
-    await page.keyboard.press('=')
+    await pressOnMap(page, '=')
     await expect(speechLog(page)).toContainText('each step')
-    await page.keyboard.press('i')
-    await expect(speechLog(page)).toContainText(/facing|Indoor|feature/i)
-    await page.keyboard.press('Shift+E')
+    await pressOnMap(page, 'i')
+    await expect(speechLog(page)).toContainText('Indoor map')
+    await pressOnMap(page, 'Shift+E')
     await expect(speechLog(page)).toContainText('Sonar is now enabled')
-    await page.keyboard.press('Shift+F')
+    await pressOnMap(page, 'Shift+F')
     await expect(speechLog(page)).toContainText('No followable road')
-    await page.keyboard.press('j')
+    await pressOnMap(page, 'j')
     await expect(speechLog(page)).toContainText('Encounter volume')
   })
 
   test('coordinate and heading dialogs open from the keyboard', async () => {
-    await page.locator('#audiom-esri-map').focus()
-    await page.keyboard.press('Shift+G')
+    await pressOnMap(page, 'Shift+G')
     const goTo = page.getByRole('dialog', { name: 'Go To' })
     await expect(goTo).toBeVisible()
     await goTo.getByRole('button', { name: 'Close' }).click()
     await expect(goTo).toBeHidden()
-    await page.keyboard.press('Shift+O')
+    await pressOnMap(page, 'Shift+O')
     const heading = page.getByRole('dialog', { name: 'Set Orientation' })
     await expect(heading).toBeVisible()
+    await expect(heading.getByRole('spinbutton', { name: 'Orientation (degrees)' })).toBeVisible()
     await heading.getByRole('button', { name: 'Close' }).click()
     await expect(heading).toBeHidden()
   })
 
-  test('the floor key focuses a level', async () => {
-    await page.locator('#audiom-esri-map').focus()
-    await page.keyboard.press('l')
-    await expect(page.locator('input[name="level"]:focus')).toBeVisible()
-  })
-
-  test('map display options render', async () => {
-    await expandMenus(page)
-    await page.getByRole('menuitem', { name: 'Map display options' }).click()
-    await expect(page.getByText('The menu failed to render')).toHaveCount(0)
-    await expect(page.getByText('Screen layout')).toBeVisible()
+  test('the mouse pans and zooms the Esri map through the runtime overlay', async () => {
+    const box = await page.locator('#audiom-esri-map').boundingBox()
+    // Below the legend and left of the map buttons, over the map itself.
+    const startX = box.x + box.width * 0.45
+    const startY = box.y + box.height * 0.75
+    const before = await esriView(page)
+    await page.mouse.move(startX, startY)
+    await page.mouse.down()
+    await page.mouse.move(startX + 80, startY + 60, { steps: 10 })
+    await page.mouse.up()
+    await expect.poll(async () => (await esriView(page)).x).toBeLessThan(before.x)
+    await page.mouse.wheel(0, -400)
+    await expect.poll(async () => (await esriView(page)).zoom).toBeGreaterThan(before.zoom)
   })
 })

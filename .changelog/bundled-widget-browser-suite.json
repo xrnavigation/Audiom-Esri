@@ -1,0 +1,5 @@
+{
+	"id": "bundled-widget-browser-suite",
+	"kind": "internal",
+	"reason": "Rewrite the bundled widget's browser tests for the published runtime's viewer: its header, main menu, legend, keys, speech log, the Esri layer and view it drives, and the mouse on the Esri map. Test-only; the widget behaves the same."
+}

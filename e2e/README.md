@@ -11,7 +11,9 @@ cd Audiom-Esri/ArcGIS/server
 npm start -- --port 3000 --https_port 3001
 ```
 
-The indoor rules and speech strings come from the Front-End dev server on port 3002 (`npm run dev` in Audiom-Front-End).
+The Experience Builder client must be built or watching (`npm start` in `ArcGIS/client`), so the widget runs with the Audiom runtime package installed in `ArcGIS/client/your-extensions/widgets/audiom`.
+
+The indoor rules, sounds, speech strings and legend icons come from the Front-End dev server on port 3002 (`npm run dev` in Audiom-Front-End). `AUDIOM_ASSET_BASE_URL` points the fixture at another one.
 
 Then, from the workspace root:
 
@@ -21,4 +23,4 @@ node Audiom-Front-End/node_modules/@playwright/test/cli.js test --config Audiom-
 
 Setup writes `ArcGIS/server/public/apps/e2e-live/` and teardown deletes it. That folder is gitignored. The fixture uses the public Esri Building web map and does not store an API key.
 
-What the suite covers, and which widget features are still missing, is in [missing-features.md](missing-features.md).
+The suite drives the runtime's viewer over the Esri map: its header, main menu, legend (Data Sources and Levels), keyboard commands and speech log, the Esri layer and view it moves, and the mouse on the Esri map.
