@@ -208,6 +208,21 @@ describe('Audiom widget as a runtime host', () => {
     expect(statuses).toContain('Select the map to turn sound on')
   })
 
+  it('drops a runtime error once the runtime says it has passed, and shows the status again', async () => {
+    const { handle, runtime, statuses } = start()
+    const envelope = { sessionId: 'widget-1-session', hostViewGeneration: 0, sequence: 0 }
+    const audio = { code: 'runtimeUnreachable', message: 'Audiom could not load audio' }
+    await runtime.host.onRuntimeError({ ...envelope, payload: { ...audio, detail: null } })
+    await runtime.host.onRuntimeStatus({ ...envelope, payload: { status: 'ready' } })
+    expect(handle.lastError).toBe('Audiom could not load audio')
+    // Another error than the one shown is not taken back.
+    await runtime.host.onRuntimeErrorCleared({ ...envelope, payload: { ...audio, message: 'Audiom could not load tiles' } })
+    expect(handle.lastError).toBe('Audiom could not load audio')
+    await runtime.host.onRuntimeErrorCleared({ ...envelope, payload: audio })
+    expect(handle.lastError).toBe('')
+    expect(statuses[statuses.length - 1]).toBe('ready')
+  })
+
   it('follows the legend style the runtime reports', async () => {
     const { handle, runtime } = start()
     const styles: unknown[] = []

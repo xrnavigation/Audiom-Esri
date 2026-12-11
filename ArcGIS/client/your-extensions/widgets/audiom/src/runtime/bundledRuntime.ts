@@ -151,6 +151,8 @@ export function startBundledRuntime (options: BundledRuntimeOptions): BundledRun
   // The map is mounted after this runtime starts. The indicator is drawn on
   // the surface that exists at report time.
   let drawnSurface: MountedMapSurface | null = null
+  // The runtime's last status, shown again when the error over it clears.
+  let runtimeStatus = ''
 
   const handle = {
     lastError: '',
@@ -196,12 +198,22 @@ export function startBundledRuntime (options: BundledRuntimeOptions): BundledRun
     },
     onFeatureExited: () => applied(),
     onRuntimeStatus: ({ payload }) => {
+      runtimeStatus = payload.status
       onStatus(payload.status)
       return applied()
     },
     onRuntimeError: ({ payload }) => {
       handle.lastError = payload.message
       onStatus(payload.message)
+      return applied()
+    },
+    // Contract 1.2: the error shown has passed, such as audio that loaded on
+    // the next sound-on. The runtime's own status is shown again.
+    onRuntimeErrorCleared: ({ payload }) => {
+      if (handle.lastError === payload.message) {
+        handle.lastError = ''
+        onStatus(runtimeStatus)
+      }
       return applied()
     },
     onStyleChanged: ({ payload }) => {

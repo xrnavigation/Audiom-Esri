@@ -1,0 +1,5 @@
+{
+	"id": "bundled-runtime-error-cleared",
+	"category": "Fixed",
+	"summary": "In the bundled widget, once sound that failed to load loads on the next sound-on, the status stops saying Audiom could not load audio."
+}
