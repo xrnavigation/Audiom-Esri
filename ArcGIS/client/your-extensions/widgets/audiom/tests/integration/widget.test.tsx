@@ -39,6 +39,21 @@ const fakeManager = {
   removeChangeListener: jest.fn()
 }
 
+/**
+ * Jest cannot load the published runtime (its exports name only an `import`
+ * condition). A stand-in answers every contract call as applied.
+ */
+const runtimeConfigs: Array<{ container: HTMLElement, start?: unknown }> = []
+jest.mock('@xrnavigation/audiom-runtime/in-process', () => ({
+  createInProcessRuntime: (config: { container: HTMLElement, start?: unknown }) => {
+    runtimeConfigs.push(config)
+    return new Proxy({}, {
+      get: () => (message: object) => Promise.resolve({ ...message, payload: { status: 'applied' } })
+    })
+  }
+}), { virtual: true })
+jest.mock('@xrnavigation/audiom-runtime/labels', () => ({ labelStyle: (): null => null }), { virtual: true })
+
 jest.mock('../../src/utils/mapSyncManager', () => ({
   __esModule: true,
   AUTO_SYNC_LAYERS: true,
@@ -230,6 +245,7 @@ describe('Audiom runtime widget', () => {
       }) as any,
       useMapWidgetIds: ['external-map'] as unknown as ImmutableArray<string>
     })
+    runtimeConfigs.length = 0
     const { container, unmount } = render(<Widget widgetId="audiom-bundled" />)
     expect(container.querySelector('iframe')).toBeNull()
     expect(container.querySelector('button')).toBeNull()
@@ -240,6 +256,22 @@ describe('Audiom runtime widget', () => {
     })
     expect(map!.getAttribute('data-map-mounted')).toBe('true')
     expect(map!.getAttribute('tabindex')).toBe('0')
+    // The runtime mounts its viewer in the overlay over the map, opening at the configured centre.
+    expect(runtimeConfigs).toHaveLength(1)
+    expect(runtimeConfigs[0].container.classList.contains('audiom-runtime-overlay')).toBe(true)
+    expect(runtimeConfigs[0].start).toEqual([-77.45, 38.77])
+    // The map controls drive the Esri view once it exists.
+    expect(container.querySelector('button[aria-label="Zoom in"]')).not.toBeNull()
+    expect(container.querySelector('button[aria-label="Recenter map on avatar"]')).not.toBeNull()
+    // Once the runtime's viewer has mounted, the controls sit in its map
+    // region, below its header and beside its menu, not over them.
+    const region = document.createElement('div')
+    region.id = 'audiom-bundled-visual-map'
+    await React.act(async () => {
+      runtimeConfigs[0].container.appendChild(region)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(region.querySelector('button[aria-label="Zoom in"]')).not.toBeNull()
     expect(publishedMapViews).toEqual([expect.objectContaining({
       mapWidgetId: 'audiom-bundled',
       isActive: true,
@@ -254,7 +286,7 @@ describe('Audiom runtime widget', () => {
 
   it('does not reload the point module or reinstall view watches while idle', async () => {
     let pointLoads = 0
-    let watchCalls = 0
+    const watched: string[] = []
     setMapModuleLoader(async (modules) => {
       if (modules[0] === 'esri/Graphic') {
         pointLoads += 1
@@ -276,8 +308,8 @@ describe('Audiom runtime widget', () => {
             properties.container.dataset.mapMounted = 'true'
           }
           toScreen () { return { x: 40, y: 50 } }
-          watch () {
-            watchCalls += 1
+          watch (name: string) {
+            watched.push(name)
             return { remove () {} }
           }
           on () { return { remove () {} } }
@@ -301,7 +333,8 @@ describe('Audiom runtime widget', () => {
     }
     expect(container.querySelector('button')).not.toBeNull()
     expect(pointLoads).toBe(1)
-    expect(watchCalls).toBe(3)
+    // Each property once: the placement's view frame, and the map controls' zoom, rotation and camera.
+    expect([...watched].sort()).toEqual(['camera', 'extent', 'rotation', 'size', 'stationary', 'zoom'])
     unmount()
     setMapModuleLoader(null)
   })
