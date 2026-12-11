@@ -262,6 +262,11 @@ jobs:
     - name: Copy builds into docs
       run: bash "$SCRIPTS_DIR/copy-to-docs.sh" artifacts docs/builder-versions
 
+    # Zip each copied widget so the docs site can offer the same build as a
+    # download. The archive root is the audiom folder used by developer edition.
+    - name: Package downloadable widget zips
+      run: python3 "$SCRIPTS_DIR/package-widget-zips.py" docs/builder-versions
+
     # Commit the refreshed builds and push the commit.
     - name: Commit and push documentation updates
       run: |

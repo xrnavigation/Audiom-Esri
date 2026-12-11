@@ -1,0 +1,6 @@
+{
+	"id": "widget-release-zips",
+	"category": "Added",
+	"summary": "Each Experience Builder widget build can be downloaded as a zip and installed into a local developer edition.",
+	"details": "The docs site links audiom-exb-<version>.zip beside each manifest. The archive contains an audiom folder. Copy that folder to client/your-extensions/widgets/audiom, keep the lowercase name, and restart the client. The publish job rebuilds the zip from the same folder it copies into docs/builder-versions."
+}

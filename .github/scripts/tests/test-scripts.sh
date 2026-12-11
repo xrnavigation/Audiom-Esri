@@ -137,11 +137,43 @@ printf 'lazy\n' > "$ARTIFACTS_COPY/audiom-1.18/chunks/runtime.js"
 expect_success "copies chunks beside the widget" bash "$SCRIPTS_DIR/copy-to-docs.sh" "$ARTIFACTS_COPY" "$DOCS"
 if [ -f "$DOCS/1.18/chunks/runtime.js" ]; then ok "chunks copied"; else bad "chunks copied"; fi
 
+echo "== package-widget-zips.py =="
+ZIP_DOCS="$WORK/zip-docs"
+mkdir -p "$ZIP_DOCS/1.20/audiom/dist/runtime"
+printf '{ "name": "audiom" }\n' > "$ZIP_DOCS/1.20/audiom/manifest.json"
+printf 'widget\n' > "$ZIP_DOCS/1.20/audiom/dist/runtime/widget.js"
+printf 'stale\n' > "$ZIP_DOCS/1.20/audiom-exb-1.20.zip"
+expect_success "packages widget zip" "$PYTHON_BIN" "$SCRIPTS_DIR/package-widget-zips.py" "$ZIP_DOCS"
+if "$PYTHON_BIN" -c "
+import sys, zipfile
+from pathlib import Path
+archive = zipfile.ZipFile(Path(r'''$ZIP_DOCS''') / '1.20' / 'audiom-exb-1.20.zip')
+names = archive.namelist()
+wanted = {'audiom/', 'audiom/manifest.json', 'audiom/dist/runtime/widget.js'}
+raise SystemExit(0 if wanted <= set(names) and not any(name.startswith('1.20/') for name in names) else 1)
+"; then
+  ok "zip root is the audiom folder"
+else
+  bad "zip root is the audiom folder"
+fi
+FIRST_ZIP="$WORK/audiom-exb-1.20-first.zip"
+cp "$ZIP_DOCS/1.20/audiom-exb-1.20.zip" "$FIRST_ZIP"
+expect_success "repackages the same widget" "$PYTHON_BIN" "$SCRIPTS_DIR/package-widget-zips.py" "$ZIP_DOCS"
+if cmp -s "$FIRST_ZIP" "$ZIP_DOCS/1.20/audiom-exb-1.20.zip"; then
+  ok "zip is deterministic"
+else
+  bad "zip is deterministic"
+fi
+mkdir -p "$WORK/empty-docs" "$WORK/broken-docs/1.20/audiom"
+expect_failure "missing widgets fail" "$PYTHON_BIN" "$SCRIPTS_DIR/package-widget-zips.py" "$WORK/empty-docs"
+expect_failure "missing manifest fails" "$PYTHON_BIN" "$SCRIPTS_DIR/package-widget-zips.py" "$WORK/broken-docs"
+
 echo "== setup webpack overlay =="
 OVERLAY_ROOT="$WORK/overlay-exb"
 mkdir -p "$OVERLAY_ROOT/client/your-extensions/widgets/audiom/exb-webpack" "$OVERLAY_ROOT/client/webpack"
 printf 'overlay-js\n' > "$OVERLAY_ROOT/client/your-extensions/widgets/audiom/exb-webpack/widget-webpack-override.js"
 printf 'shim-js\n' > "$OVERLAY_ROOT/client/your-extensions/widgets/audiom/exb-webpack/host-jsx-runtime.js"
+printf 'missing-entry\n' > "$OVERLAY_ROOT/client/your-extensions/widgets/audiom/exb-webpack/missing-exb-entry.js"
 printf 'stock\n' > "$OVERLAY_ROOT/client/webpack/widget-webpack-override.js"
 UTILS_DIR="$(cd "$SCRIPTS_DIR/../../utils" && pwd)"
 py_path() {
@@ -174,6 +206,11 @@ if grep -q shim-js "$OVERLAY_ROOT/client/webpack/host-jsx-runtime.js"; then
   ok "jsx shim copied"
 else
   bad "jsx shim copied"
+fi
+if grep -q missing-entry "$OVERLAY_ROOT/client/webpack/missing-exb-entry.js"; then
+  ok "missing entry shim copied"
+else
+  bad "missing entry shim copied"
 fi
 rm -f "$OVERLAY_ROOT/client/your-extensions/widgets/audiom/exb-webpack/host-jsx-runtime.js"
 if "$PYTHON_BIN" -c "
