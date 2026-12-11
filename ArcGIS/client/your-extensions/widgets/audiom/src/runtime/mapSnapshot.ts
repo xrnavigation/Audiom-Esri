@@ -246,6 +246,23 @@ export function snapshotFromMapView (
   return { sources, unavailable }
 }
 
+/**
+ * The record for a graphic the map hit-tested, keyed and named as the
+ * snapshot would carry it, so the runtime knows a record it already holds.
+ * Its geometry is not sent: the hit is in the view's projection, and the
+ * runtime plays the hit where the avatar stands.
+ */
+export function hitRecord (
+  dataSourceId: string,
+  layer: SnapshotLayer,
+  feature: SnapshotFeature,
+  mapTypes?: readonly SnapshotMapTypeHint[]
+): HostRecord {
+  const sourceId = layer.id || layer.title || FALLBACK_LAYER_SOURCE_ID
+  const hasRules = Boolean(rulesUrlForLayer(layer, mapTypes))
+  return { ...recordFields(dataSourceId, sourceId, layer, feature, hasRules), geometry: null }
+}
+
 /** The contract names Travel `standard`. */
 function contractMapType (mapType: string): SnapshotSource['mapType'] {
   if (mapType === MapType.Heatmap) return 'heatmap'
@@ -1138,6 +1155,17 @@ function featureRecord (
   // A meter ring is not a plot. Audiom would treat it as longitude and the
   // indicator would never be inside it.
   if (!geometry || !geometryIsGeographic(geometry)) return null
+  return { ...recordFields(dataSourceId, layerId, layer, feature, hasRules), geometry }
+}
+
+/** A record's key and attributes, as the snapshot sends them. */
+function recordFields (
+  dataSourceId: string,
+  layerId: string,
+  layer: SnapshotLayer,
+  feature: SnapshotFeature,
+  hasRules: boolean
+): Omit<HostRecord, 'geometry'> {
   const attributes = feature.attributes || {}
   const objectId = layer.objectIdField ? attributes[layer.objectIdField] : attributes.OBJECTID ?? attributes.objectid
   const recordId = objectId != null ? String(objectId) : `${layerId}-${recordsFallbackId(feature)}`
@@ -1173,8 +1201,7 @@ function featureRecord (
   if (layer.floorCatalog) styled.ruleType = 'level'
   return {
     key: { mainDataSourceId: dataSourceId, backingLayerId: layerId, recordId },
-    attributes: styled,
-    geometry
+    attributes: styled
   }
 }
 

@@ -15,7 +15,7 @@ import {
 import MessagePopup, { MessageType } from './components/MessagePopup'
 import { JimuConfig } from '../utils/JimuConfig'
 
-import { bundledStatus, paintAudiomStyles, restoreAudiomStyles, startBundledRuntime, type BundledRuntimeHandle, type PointFeature, type RuntimeStyle } from './bundledRuntime'
+import { bundledStatus, paintAudiomStyles, restoreAudiomStyles, sendFollowHit, startBundledRuntime, type BundledRuntimeHandle, type PointFeature, type RuntimeStyle } from './bundledRuntime'
 import { bundledStatusLine } from './statusLine'
 import { VectorStyleMode } from './audiomSymbols'
 import { snapshotFeaturesFromMapView, type MapSnapshot, type SnapshotMapTypeHint } from './mapSnapshot'
@@ -44,6 +44,7 @@ import {
   showAvatar,
   writeMountedSurface,
   type FeatureClickPoint,
+  type HitDetails,
   type MountedMapSurface
 } from './esriMapSurface'
 import { isWebMercatorWkid, Wkid } from './spatialReference'
@@ -474,6 +475,22 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
   const mapRegion = useRuntimeMapRegion(embedOverlay)
   const widgetBox = useRef<HTMLDivElement>(null)
   const [runtimeStyle, setRuntimeStyle] = useState<RuntimeStyle | null>(null)
+  const snapshotMapTypes = (sanitizedConfig.sourceConfigs || []).map((source) => ({
+    id: source.source,
+    title: source.name,
+    url: source.sourceUrl,
+    // Embed uses the indoor default when a source omits Map Type. The Esri
+    // Building config does that. Leaving it unset painted those layers as travel.
+    mapType: source.mapType || MapType.Indoor,
+    // Data Sources follows this eye, not the layer's visibility mid-load.
+    enabled: source.enabled !== false,
+    rulesFileUrl: resolveRulesFileUrl(source.rulesFileUrl, [
+      sanitizedConfig.baseUrl,
+      sanitizedConfig.assetBaseUrl,
+      DEFAULT_CONFIG.baseUrl,
+      DEFAULT_ASSET_BASE_URL
+    ])
+  }))
   const bundledHandle = useBundledRuntime(
     runtimeLocation === RuntimeLocation.Bundled && Boolean(bundledMapItemId),
     props.id,
@@ -490,22 +507,7 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
     props.locale,
     soundpackUrl,
     soundpackFallbackUrl,
-    (sanitizedConfig.sourceConfigs || []).map((source) => ({
-      id: source.source,
-      title: source.name,
-      url: source.sourceUrl,
-      // Embed uses the indoor default when a source omits Map Type. The Esri
-      // Building config does that. Leaving it unset painted those layers as travel.
-      mapType: source.mapType || MapType.Indoor,
-      // Data Sources follows this eye, not the layer's visibility mid-load.
-      enabled: source.enabled !== false,
-      rulesFileUrl: resolveRulesFileUrl(source.rulesFileUrl, [
-        sanitizedConfig.baseUrl,
-        sanitizedConfig.assetBaseUrl,
-        DEFAULT_CONFIG.baseUrl,
-        DEFAULT_ASSET_BASE_URL
-      ])
-    })),
+    snapshotMapTypes,
     bundledMapItemId,
     viewpointReady,
     navigationExtent,
@@ -565,11 +567,13 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
     }, () => { open(fallback()) })
   }
   // A move shows the tooltip for where the indicator landed. The runtime
-  // speaks the step itself, with the statistic's pitch on a heatmap.
+  // speaks the step itself; the painted graphic the hit found goes to it too,
+  // so a plot drawn only on this map plays its pitch or step sound.
   const followPopup = (point: FeatureClickPoint | null) => {
     // The load report sets openPopup false. A real move sets the flag true.
     if (point?.openPopup === false) return
     showPopup(point)
+    if (bundledHandle) void sendFollowHit(bundledHandle, props.id, point, snapshotMapTypes)
   }
 
   // Integrated runtime is Bundled only. Legacy and Standalone take the iframe below.
@@ -1188,7 +1192,7 @@ function EsriMapSurface (props: {
       // The compass point is in the overlay. hitTest wants the view box.
       // Using the overlay pixel misses the parcel and every step is empty.
       const viewPoint = dropViewPoint(surface, screen) ?? screen
-      const emit = (data?: { name: string | null, attributes: Record<string, unknown> | null }) => {
+      const emit = (data?: HitDetails) => {
         onFollow({
           longitude: avatar.longitude,
           latitude: avatar.latitude,
@@ -1196,6 +1200,7 @@ function EsriMapSurface (props: {
           y: screen.y,
           name: data?.name ?? undefined,
           attributes: data?.attributes ?? undefined,
+          layer: data?.layer,
           // The load position is not spoken and must not open a tooltip.
           // A drop already announced this landing from its own hit test.
           openPopup: moved && !announced
@@ -1328,6 +1333,7 @@ function EsriMapSurface (props: {
               y: viewPoint?.y ?? point.y,
               name: details?.name ?? undefined,
               attributes: details?.attributes ?? undefined,
+              layer: details?.layer,
               openPopup: true
             })
           }).finally(() => {

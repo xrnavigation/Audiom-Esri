@@ -33,7 +33,7 @@ jest.mock('@xrnavigation/audiom-runtime/in-process', () => ({
 jest.mock('@xrnavigation/audiom-runtime/labels', () => ({ labelStyle: (): null => null }), { virtual: true })
 
 // eslint-disable-next-line import/first
-import { startBundledRuntime } from '../../src/runtime/bundledRuntime'
+import { sendFollowHit, startBundledRuntime } from '../../src/runtime/bundledRuntime'
 // eslint-disable-next-line import/first
 import { avatarScreenPoint, mapPointFromScreen, setMapModuleLoader, type MountedMapSurface } from '../../src/runtime/esriMapSurface'
 
@@ -86,7 +86,7 @@ describe('Audiom widget as a runtime host', () => {
     expect(runtime.config.options.defaultSoundpack).toBe('https://audiom.net/default')
   })
 
-  it('says hello with contract 1.1 before the first snapshot, in increasing envelopes', async () => {
+  it('says hello with contract 1.2 before the first snapshot, in increasing envelopes', async () => {
     const { handle, runtime } = start()
     await handle.replaceSources({
       sources: [{
@@ -99,7 +99,7 @@ describe('Audiom widget as a runtime host', () => {
     expect(runtime.calls.map((call) => call.method)).toEqual(['hello', 'replaceSources', 'setEffectiveState'])
     expect(runtime.calls[0].message.payload).toEqual(expect.objectContaining({
       product: 'Experience Builder',
-      contractVersion: '1.1'
+      contractVersion: '1.2'
     }))
     const sequences = runtime.calls.map((call) => call.message.sequence)
     expect(sequences).toEqual([...sequences].sort((a, b) => a - b))
@@ -239,6 +239,45 @@ describe('Audiom widget as a runtime host', () => {
     expect(evaluate?.rulesRef).toEqual({ type: 'url', url: 'https://audiom.net/rules/r.json' })
     expect(evaluate?.mapType).toBe('indoor')
     expect((evaluate?.records as Array<{ attributes: unknown }>)[0].attributes).toEqual({ USE_TYPE: 'Office' })
+  })
+
+  it('sends the record the map hit-tested under the avatar, and reports what played', async () => {
+    const { handle, runtime } = start()
+    const record = {
+      key: { mainDataSourceId: 'widget-1', backingLayerId: 'units', recordId: '7' },
+      attributes: { NAME: 'Restroom', USE_TYPE: 'restroom' },
+      geometry: null
+    }
+    runtime.answers.playHostHit = { played: 'step' }
+    await expect(handle.playHit(-117.2, 34.05, record)).resolves.toBe('step')
+    const sent = runtime.calls.find((call) => call.method === 'playHostHit')?.message.payload
+    expect(sent).toEqual({ position: [-117.2, 34.05], record })
+    // A runtime that refuses the hit (no map open) plays nothing.
+    runtime.answers.playHostHit = new Error('No map is open')
+    await expect(handle.playHit(-117.2, 34.05, record)).resolves.toBe('none')
+  })
+
+  it('sends the painted graphic a move landed on, keyed as the snapshot keys it', async () => {
+    const { handle, runtime } = start()
+    runtime.answers.playHostHit = { played: 'statistic' }
+    const layer = { id: 'parcels', title: 'Parcels', geometryType: 'polygon', objectIdField: 'FID' }
+    const point = { longitude: -117.2, latitude: 34.05, name: 'Parcel 9', attributes: { FID: 9, cases: 17 }, layer, openPopup: true }
+    await expect(sendFollowHit(handle, 'widget-1', point, [])).resolves.toBe('statistic')
+    const sent = runtime.calls.filter((call) => call.method === 'playHostHit')
+    expect(sent).toHaveLength(1)
+    expect(sent[0].message.payload).toEqual({
+      position: [-117.2, 34.05],
+      record: {
+        key: { mainDataSourceId: 'widget-1', backingLayerId: 'parcels', recordId: '9' },
+        attributes: expect.objectContaining({ cases: 17 }),
+        geometry: null
+      }
+    })
+    // The load position, and a landing with no painted graphic, send nothing.
+    await expect(sendFollowHit(handle, 'widget-1', { ...point, openPopup: false }, [])).resolves.toBe('none')
+    await expect(sendFollowHit(handle, 'widget-1', { longitude: -117.2, latitude: 34.05, openPopup: true }, [])).resolves.toBe('none')
+    await expect(sendFollowHit(handle, 'widget-1', null, [])).resolves.toBe('none')
+    expect(runtime.calls.filter((call) => call.method === 'playHostHit')).toHaveLength(1)
   })
 
   it('sets the step size and fence, and destroys the viewer on dispose', async () => {

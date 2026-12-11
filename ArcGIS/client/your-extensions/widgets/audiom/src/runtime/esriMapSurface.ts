@@ -34,7 +34,9 @@ export interface MapViewEvent {
 export interface MapHitGraphic {
   attributes?: Record<string, unknown> & { audiomAvatar?: boolean, audiomLabel?: boolean }
   layer?: {
+    id?: string
     title?: string
+    geometryType?: string
     displayField?: string
     objectIdField?: string
     popupTemplate?: { title?: string }
@@ -61,6 +63,8 @@ export interface FeatureClickPoint {
   name?: string
   /** Clicked graphic's attributes, for the selected statistic value. */
   attributes?: Record<string, unknown>
+  /** The layer of the painted graphic the hit found, for the runtime's record of it. */
+  layer?: MapHitGraphic['layer']
   /** False when this is the load position, which must not open a tooltip. */
   openPopup?: boolean
 }
@@ -539,16 +543,23 @@ function isLevelUse (use: string): boolean {
  */
 export async function roomUnderHit (
   hit: MapViewHit | null | undefined
-): Promise<{ name: string | null, attributes: Record<string, unknown> | null } | null> {
+): Promise<HitDetails | null> {
   const graphics = (hit?.results || [])
     .map((result) => result.graphic)
     .filter((graphic): graphic is MapHitGraphic => Boolean(graphic) && !isAudiomChrome(graphic))
-  const quick = graphics.find((graphic) => isRoomUse(useTypeOf(graphic.attributes)))
-  if (quick) return featureDetails(quick)
   // One painted graphic. Querying every hit in order waited on the feature
   // service before the tooltip could leave the previous plot.
-  const painted = graphics.find((graphic) => graphicIsRendered(graphic) && !isLevelUse(useTypeOf(graphic.attributes)))
-  return painted ? featureDetails(painted) : null
+  const place = graphics.find((graphic) => isRoomUse(useTypeOf(graphic.attributes))) ??
+    graphics.find((graphic) => graphicIsRendered(graphic) && !isLevelUse(useTypeOf(graphic.attributes)))
+  if (!place) return null
+  return { ...await featureDetails(place), layer: place.layer }
+}
+
+/** The painted graphic a hit found: its name, attributes and layer. */
+export interface HitDetails {
+  name: string | null
+  attributes: Record<string, unknown> | null
+  layer?: MapHitGraphic['layer']
 }
 
 /**

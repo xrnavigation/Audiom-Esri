@@ -1,4 +1,4 @@
-import { snapshotFeaturesFromMapView, snapshotFromMapView, snapshotRecords, type MapSnapshot } from '../../src/runtime/mapSnapshot'
+import { hitRecord, snapshotFeaturesFromMapView, snapshotFromMapView, snapshotRecords, type MapSnapshot } from '../../src/runtime/mapSnapshot'
 import { setMapModuleLoader } from '../../src/runtime/esriMapSurface'
 
 /** Every record across the snapshot's sources, with the source each came from. */
@@ -7,6 +7,23 @@ function records (snapshot: MapSnapshot) {
 }
 
 describe('map snapshot', () => {
+  it('gives a hit-tested graphic the same record the snapshot carries for it', () => {
+    const feature = {
+      attributes: { OBJECTID: 7, NAME: 'Restroom', USE_TYPE: 'restroom', AREA: 12 },
+      geometry: { rings: [[[-117.2, 34.05], [-117.19, 34.05], [-117.19, 34.06], [-117.2, 34.05]]] }
+    }
+    const layer = { id: 'units', title: 'Units', type: 'feature', visible: true, geometryType: 'polygon', objectIdField: 'OBJECTID' }
+    const mapTypes = [{ id: 'units', title: 'Units', mapType: 'indoor', rulesFileUrl: 'https://audiom.net/rules/indoor.json' }]
+    const snapshot = snapshotFromMapView({
+      map: { allLayers: { forEach (fn) { fn({ ...layer, features: [feature] }) } } }
+    }, 'widget-1', mapTypes)
+    const [carried] = snapshotRecords(snapshot)
+    expect(carried.key).toEqual({ mainDataSourceId: 'widget-1', backingLayerId: 'units', recordId: '7' })
+    // The hit's geometry is in the view's projection and is not sent.
+    const projected = { ...feature, geometry: { rings: [[[-13046000, 4036000], [-13045900, 4036000], [-13045900, 4036100], [-13046000, 4036000]]] } }
+    expect(hitRecord('widget-1', layer, projected, mapTypes)).toEqual({ ...carried, geometry: null })
+  })
+
   it('describes the existing map without creating a page', () => {
     const snapshot = snapshotFromMapView({
       map: {

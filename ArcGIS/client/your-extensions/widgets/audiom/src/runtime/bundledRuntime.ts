@@ -12,16 +12,19 @@ import {
 import { labelStyle } from '@xrnavigation/audiom-runtime/labels'
 import { AUDIOM_LABEL_LAYER_ID, labelsForFeatures, labelSymbolPaint, queriedLabelsMatchLevel, thinLabels, type LabelFeature, type LabelGraphicSpec, type ScreenLabel } from './audiomLabels'
 import { applyAudiomLabels, applyAudiomSymbols, restoreAudiomLabels, restoreAudiomSymbols, VectorStyleMode, type LabelLayer, type SymbolLayer, type SymbolModules } from './audiomSymbols'
-import { FALLBACK_LAYER_SOURCE_ID, type MapSnapshot, type SnapshotLayer, type SnapshotMapView } from './mapSnapshot'
+import { FALLBACK_LAYER_SOURCE_ID, hitRecord, type MapSnapshot, type SnapshotLayer, type SnapshotMapTypeHint, type SnapshotMapView } from './mapSnapshot'
 import { AUDIOM_AVATAR_LAYER_ID } from './chrome'
-import { showAvatar, type MountedMapSurface } from './esriMapSurface'
+import { showAvatar, type FeatureClickPoint, type MountedMapSurface } from './esriMapSurface'
 import { lonLatToWebMercator, Wkid } from './spatialReference'
 import { loadRulesFile } from './rulesStyle'
 import type { ReportedAvatar } from './reportedAvatar'
 import { RUNTIME_LOCALES, RUNTIME_TRANSLATIONS, runtimeLocale } from './runtimeLocales'
 
-/** The contract version this host implements. 1.1 adds host movement, styles, and the fence. */
-export const HOST_CONTRACT_VERSION = '1.1'
+/**
+ * The contract version this host implements. 1.1 adds host movement, styles,
+ * and the fence; 1.2 the record the map hit-tested under the avatar.
+ */
+export const HOST_CONTRACT_VERSION = '1.2'
 
 type SnapshotSource = SourceSnapshot['sources'][number]
 type Direction = 'up' | 'down' | 'left' | 'right'
@@ -90,6 +93,11 @@ export interface BundledRuntimeHandle {
   /** Resume audio. Call it inside the user's key press or click. */
   resumeAudio: () => Promise<boolean>
   describePoint: (longitude: number, latitude: number) => Promise<PointFeature[]>
+  /**
+   * The record the map hit-tested under the avatar at this point. The runtime
+   * plays its encounter sound when its own features there did not hold it.
+   */
+  playHit: (longitude: number, latitude: number, record: HostRecord) => Promise<'statistic' | 'step' | 'none'>
   /** Rule outputs per attribute row, null where the rules exclude it. */
   evaluate: (
     rulesUrl: string,
@@ -299,6 +307,18 @@ export function startBundledRuntime (options: BundledRuntimeOptions): BundledRun
       statistic: feature.statistic
     }))
   }
+  handle.playHit = async (longitude, latitude, record) => {
+    try {
+      const result = await handle.runtime.playHostHit(message({
+        position: [longitude, latitude],
+        record
+      }))
+      return result.payload.played
+    } catch {
+      // No map open, or a superseded hit: nothing plays.
+      return 'none'
+    }
+  }
   handle.evaluate = async (rulesUrl, mapType, attributes) => {
     const records: HostRecord[] = attributes.map((row, index) => ({
       key: { mainDataSourceId: instanceId, backingLayerId: 'paint', recordId: String(index) },
@@ -354,6 +374,25 @@ export function startBundledRuntime (options: BundledRuntimeOptions): BundledRun
     }))
   }
   return handle
+}
+
+/**
+ * Tell the runtime which painted graphic a move landed on, so a plot or room
+ * drawn only on the Esri map plays its sound instead of the empty step. The
+ * load position and a landing with no painted graphic send nothing.
+ */
+export function sendFollowHit (
+  handle: BundledRuntimeHandle,
+  /** The data source id the snapshot keys records with. */
+  dataSourceId: string,
+  point: FeatureClickPoint | null,
+  mapTypes?: readonly SnapshotMapTypeHint[]
+): Promise<'statistic' | 'step' | 'none'> {
+  if (!point || point.openPopup === false || !point.layer || !point.attributes) {
+    return Promise.resolve('none')
+  }
+  const record = hitRecord(dataSourceId, point.layer as SnapshotLayer, { attributes: point.attributes }, mapTypes)
+  return handle.playHit(point.longitude, point.latitude, record)
 }
 
 export function bundledStatus (
