@@ -1736,6 +1736,10 @@ function useBundledRuntime (
   showMapLabels = true
 ): BundledRuntimeHandle | null {
   const [handle, setHandle] = useState<BundledRuntimeHandle | null>(null)
+  // The status line reads handle.lastError when it renders. An error that
+  // clears leaves the status string as it was ("ready"), so the error shown
+  // is state too, or the line keeps the error after the runtime took it back.
+  const [, setShownError] = useState('')
   const [reported, setReported] = useState<ReportedAvatar | null>(null)
   // Read inside the snapshot effect without making it a dependency. A move
   // must not re-run the snapshot query (the layer load can take seconds).
@@ -1815,10 +1819,14 @@ function useBundledRuntime (
     }
     const container = overlay.current
     if (!container) return
+    let started: BundledRuntimeHandle | null = null
     const next = startBundledRuntime({
       instanceId: mapItemId ? `${instanceId}:${mapItemId}` : instanceId,
       container,
-      onStatus,
+      onStatus: (status) => {
+        onStatus(status)
+        setShownError(started?.lastError ?? '')
+      },
       // The map opens at the configured centre, not the centre of the data.
       start: { longitude: longitudeRef.current, latitude: latitudeRef.current },
       stepSize: moveDistanceRef.current,
@@ -1827,6 +1835,7 @@ function useBundledRuntime (
       soundpackFallbackUrl,
       locale
     })
+    started = next
     next.bindSurface(surface)
     next.onReported = (position) => {
       reportedRef.current = position

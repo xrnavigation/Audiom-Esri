@@ -317,3 +317,24 @@ test.describe.serial('bundled widget live window', () => {
     await expect.poll(async () => (await esriView(page)).zoom).toBeGreaterThan(before.zoom)
   })
 })
+
+test('a sound pack that failed while the map opened loads on sound-on, and the error leaves the status', async ({ browser }) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })
+  const page = await context.newPage()
+  // The sound pack manifests are on the asset host; Experience Builder's own
+  // manifests are on its origin and still load.
+  const soundManifest = (url) => url.pathname.endsWith('/manifest.json') && url.origin !== ORIGIN
+  await page.route(soundManifest, (route) => route.abort())
+  try {
+    await page.goto(liveUrl, { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('status').first()).toHaveText('Audiom could not load audio. ready')
+    await expect(page.getByRole('button', { name: 'Audiom navigation indicator' })).toBeVisible()
+    await page.unroute(soundManifest)
+    await page.getByRole('button', { name: 'Enable sounds and skip to map' }).focus()
+    await page.keyboard.press('Enter')
+    await expect(audioMap(page)).toHaveText('Audio map is on')
+    await expect(page.getByRole('status').first()).toHaveText('Using the existing map (5 layers). ready')
+  } finally {
+    await context.close()
+  }
+})
