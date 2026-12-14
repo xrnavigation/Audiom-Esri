@@ -1,9 +1,10 @@
 const { createRequire } = require('node:module')
 const { join } = require('node:path')
 const { test, expect } = createRequire(join(__dirname, '../../Audiom-Front-End/package.json'))('@playwright/test')
-const { ORIGIN, APP_ID } = require('./experience.cjs')
+const { ORIGIN, APP_ID, HEATMAP_APP_ID } = require('./experience.cjs')
 
 const liveUrl = `${ORIGIN}/experience/${APP_ID}/`
+const heatmapUrl = `${ORIGIN}/experience/${HEATMAP_APP_ID}/`
 const LEVELS_SOURCE = '19c06d1cbaf-layer-5'
 const UNITS_SOURCE = '19c06d1cbaf-layer-6'
 
@@ -334,6 +335,44 @@ test('a sound pack that failed while the map opened loads on sound-on, and the e
     await page.keyboard.press('Enter')
     await expect(audioMap(page)).toHaveText('Audio map is on')
     await expect(page.getByRole('status').first()).toHaveText('Using the existing map (5 layers). ready')
+  } finally {
+    await context.close()
+  }
+})
+
+test('a heatmap map offers the census statistics, not the tract geometry columns', async ({ browser }) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(heatmapUrl, { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('#audiom-esri-map')).toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: /\. ready$/ })).toHaveCount(1)
+    const versionAlert = page.getByRole('alert').filter({ hasText: 'higher version' })
+    if (await versionAlert.count()) await versionAlert.getByRole('button', { name: 'Close' }).click()
+
+    await page.getByRole('button', { name: 'Enable sounds and skip to map' }).focus()
+    await page.keyboard.press('Enter')
+    await expect(audioMap(page)).toHaveText('Audio map is on')
+
+    // The avatar starts in Census Tract 405; a step north stays inside it.
+    const before = await avatarLine(page)
+    await pressOnMap(page, 'ArrowUp')
+    await expect.poll(async () => (await avatarLine(page)).y).toBeGreaterThan(before.y)
+    await openSpeechLog(page)
+    await expect(speechLog(page)).toContainText('Census Tract 405')
+
+    // The heatmap legend holds the Statistic select.
+    await expect(page.locator('#legend-toggle-legend')).toBeVisible()
+    await openLegendSection(page, 'legend')
+    const statistic = page.getByRole('combobox', { name: 'Statistic' })
+    await expect(statistic).toBeVisible()
+    const fields = await statistic.locator('option').evaluateAll((options) => options.map((option) => option.value))
+    expect(fields).toContain('B03002_001E')
+    expect(fields).toContain('B03002_calc_pctNHOPIE')
+    // GEOID is a string identifier, and tract geometry measures are not statistics.
+    expect(fields).not.toContain('GEOID')
+    expect(fields).not.toContain('Shape__Area')
+    expect(fields).not.toContain('Shape__Length')
   } finally {
     await context.close()
   }
