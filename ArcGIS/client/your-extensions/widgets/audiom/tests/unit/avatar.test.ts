@@ -15,10 +15,12 @@ interface FakeRuntime {
 }
 
 const runtimes: FakeRuntime[] = []
+/** What the next runtime answers to hello. The widget says hello as it constructs the runtime. */
+let mockHelloAnswer: unknown
 
 jest.mock('@xrnavigation/audiom-runtime/in-process', () => ({
   createInProcessRuntime: (config: FakeRuntime['config'], host: FakeRuntime['host']) => {
-    const fake: FakeRuntime = { calls: [], config, host, answers: {} }
+    const fake: FakeRuntime = { calls: [], config, host, answers: mockHelloAnswer ? { hello: mockHelloAnswer } : {} }
     runtimes.push(fake)
     const method = (name: string) => (message: Call['message']) => {
       fake.calls.push({ method: name, message })
@@ -57,7 +59,10 @@ function start (overrides: Record<string, unknown> = {}) {
 }
 
 describe('Audiom widget as a runtime host', () => {
-  beforeEach(() => { runtimes.length = 0 })
+  beforeEach(() => {
+    runtimes.length = 0
+    mockHelloAnswer = undefined
+  })
   afterEach(() => { setMapModuleLoader(null) })
 
   it('constructs the runtime with the overlay, the configured centre and the widget settings', () => {
@@ -86,7 +91,32 @@ describe('Audiom widget as a runtime host', () => {
     expect(runtime.config.options.defaultSoundpack).toBe('https://audiom.net/default')
   })
 
-  it('says hello with contract 1.2 before the first snapshot, in increasing envelopes', async () => {
+  it('sends each source\'s field catalog and display field only to a runtime that answered hello with 1.3', async () => {
+    const source = {
+      id: 'tracts', name: 'Tracts', geometryFamily: 'polygon' as const, mapType: 'heatmap' as const, rulesRef: null,
+      disposition: 'bound' as const, recordCount: 0, status: { type: 'complete' as const }, records: [] as [],
+      fields: [
+        { name: 'GEOID', alias: 'Geographic Identifier - FIPS Code', type: 'string' as const },
+        { name: 'ALAND', alias: 'Area of Land (Square Meters)', type: 'number' as const }
+      ],
+      displayField: 'NAME'
+    }
+    mockHelloAnswer = { contractVersion: '1.3', capabilities: [] }
+    const current = start()
+    await current.handle.replaceSources({ sources: [source], unavailable: [], queriedLayers: [] })
+    const sentTo13 = current.runtime.calls.find((call) => call.method === 'replaceSources')?.message.payload
+    expect((sentTo13?.snapshot as { sources: unknown[] }).sources[0]).toEqual(source)
+
+    // A 1.2 runtime's contract has no such properties and rejects them.
+    mockHelloAnswer = { contractVersion: '1.2', capabilities: [] }
+    const older = start()
+    await older.handle.replaceSources({ sources: [source], unavailable: [], queriedLayers: [] })
+    const sentTo12 = older.runtime.calls.find((call) => call.method === 'replaceSources')?.message.payload
+    const { fields: _fields, displayField: _displayField, ...without } = source
+    expect((sentTo12?.snapshot as { sources: unknown[] }).sources[0]).toEqual(without)
+  })
+
+  it('says hello with contract 1.3 before the first snapshot, in increasing envelopes', async () => {
     const { handle, runtime } = start()
     await handle.replaceSources({
       sources: [{
@@ -99,7 +129,7 @@ describe('Audiom widget as a runtime host', () => {
     expect(runtime.calls.map((call) => call.method)).toEqual(['hello', 'replaceSources', 'setEffectiveState'])
     expect(runtime.calls[0].message.payload).toEqual(expect.objectContaining({
       product: 'Experience Builder',
-      contractVersion: '1.2'
+      contractVersion: '1.3'
     }))
     const sequences = runtime.calls.map((call) => call.message.sequence)
     expect(sequences).toEqual([...sequences].sort((a, b) => a - b))

@@ -1,0 +1,5 @@
+{
+	"id": "bundled-field-catalog",
+	"category": "Changed",
+	"summary": "In the bundled widget, a heatmap offers the layer's own numeric fields as statistics, by their labels, and names and counts each region by the layer's display field, when the Audiom runtime supports contract 1.3. Text columns such as a tract's name, state and GEOID reach Audiom as text."
+}
