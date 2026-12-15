@@ -113,6 +113,29 @@ test.describe.serial('bundled widget live window', () => {
     await expect(themed).toHaveAttribute('data-theme', 'light')
   })
 
+  test('in dark theme the map control icons are light and unfiltered', async () => {
+    await page.getByRole('button', { name: 'Switch to dark mode' }).click()
+    try {
+      for (const name of ['Zoom in', 'Zoom out', 'Reset bearing to north', 'Enter fullscreen']) {
+        const icon = page.getByRole('button', { name }).locator('span')
+        const look = await icon.evaluate((node) => {
+          const style = getComputedStyle(node)
+          return { filter: style.filter, color: style.backgroundColor, image: style.backgroundImage }
+        })
+        expect(look.filter, name).toBe('none')
+        if (name === 'Reset bearing to north') {
+          // The compass is a two-tone image; the dark one draws its north arrow in #eef2f6.
+          expect(look.image, name).toContain('eef2f6')
+        } else {
+          const [r, g, b] = look.color.match(/\d+/g).map(Number)
+          expect(0.2126 * r + 0.7152 * g + 0.0722 * b, `${name} ${look.color}`).toBeGreaterThan(180)
+        }
+      }
+    } finally {
+      await page.getByRole('button', { name: 'Switch to light mode' }).click()
+    }
+  })
+
   test('enable sounds focuses the audio map and the mute button toggles', async () => {
     // A real mouse click: the runtime's invisible skip link must not take it.
     await page.getByRole('button', { name: 'Enable sounds and skip to map' }).click()

@@ -1,6 +1,6 @@
 {
 	"id": "bundled-widget-visual-fixes",
 	"category": "Fixed",
-	"summary": "The bundled widget's \"Enable sounds and skip to map\" button takes mouse clicks again.",
-	"details": "The runtime's invisible \"Skip to visual map\" link sat over the button and took its clicks, because the widget's rule that gives the viewer's controls their clicks back outranked the runtime's own pointer-events rules; it now has zero specificity."
+	"summary": "The bundled widget's \"Enable sounds and skip to map\" button takes mouse clicks again, and its map buttons' icons are light in dark theme.",
+	"details": "The runtime's invisible \"Skip to visual map\" link sat over the button and took its clicks, because the widget's rule that gives the viewer's controls their clicks back outranked the runtime's own pointer-events rules; it now has zero specificity. The zoom, compass and fullscreen icons used MapLibre's icon class, which the runtime's dark theme inverts, so they were drawn black on navy; they have their own class now."
 }
