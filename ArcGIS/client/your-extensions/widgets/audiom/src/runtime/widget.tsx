@@ -739,9 +739,12 @@ function logRuntimeFailure (error: unknown): void {
  * The rule that gives the viewer's controls their clicks back has zero
  * specificity (:where), so any pointer-events rule of the runtime's own wins:
  * its invisible skip link must not take the clicks meant for the button under it.
+ * It leaves the subtitles alone: the runtime gives their pause button and
+ * scrolling text pointer events itself, and their focusable text must not
+ * take drags meant for the map.
  */
 const RUNTIME_OVERLAY_CSS = `
-:where(.audiom-runtime-overlay) :where(button, a, input, select, textarea, [role="dialog"], [role="menu"], [tabindex], aside) { pointer-events: auto; }
+:where(.audiom-runtime-overlay) :where(button, a, input, select, textarea, [role="dialog"], [role="menu"], [tabindex], aside):not(:where([data-map-subtitles] *)) { pointer-events: auto; }
 .audiom-runtime-overlay { background: transparent; }
 .audiom-runtime-overlay [data-audiom-viewer] { background-color: transparent !important; }
 .audiom-runtime-overlay [id$="-visual-map"] { pointer-events: none; }

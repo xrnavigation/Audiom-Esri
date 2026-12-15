@@ -434,6 +434,13 @@ test(`at ${viewport.width}x${viewport.height} a step shows the map subtitles ove
     })
     expect(look.clip).toBe('none')
     expect(look.text).not.toBe('')
+    // As on the website, a caption that does not scroll lets drags and clicks
+    // through to the map; the runtime gives its text pointer events only to scroll.
+    const text = await caption.evaluate((node) => {
+      const box = node.querySelector('[tabindex]')
+      return { scrollable: box.dataset.scrollable === 'true', events: getComputedStyle(box).pointerEvents }
+    })
+    if (!text.scrollable) expect(text.events).toBe('none')
     // Paused, the caption stays up while it is measured.
     await caption.getByRole('button', { name: 'Pause subtitles' }).click()
     const box = await caption.boundingBox()
