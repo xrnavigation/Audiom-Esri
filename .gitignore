@@ -3,6 +3,8 @@ ArcGIS/*
 arcgis-experience-builder-*.zip
 .temp*
 *.npmrc
+# Registry scope for the published runtime. The token is ${NODE_AUTH_TOKEN}, not a secret.
+!ArcGIS/client/your-extensions/widgets/audiom/.npmrc
 
 # But keep these specific folders
 !ArcGIS/client/
