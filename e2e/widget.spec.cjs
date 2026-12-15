@@ -114,9 +114,8 @@ test.describe.serial('bundled widget live window', () => {
   })
 
   test('enable sounds focuses the audio map and the mute button toggles', async () => {
-    // A mouse click can land on the skip link that shows over this button while it has focus.
-    await page.getByRole('button', { name: 'Enable sounds and skip to map' }).focus()
-    await page.keyboard.press('Enter')
+    // A real mouse click: the runtime's invisible skip link must not take it.
+    await page.getByRole('button', { name: 'Enable sounds and skip to map' }).click()
     await expect(audioMap(page)).toBeFocused()
     await expect(audioMap(page)).toHaveText('Audio map is on')
     await page.getByRole('button', { name: 'Mute Global Sounds' }).click()

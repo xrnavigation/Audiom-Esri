@@ -730,17 +730,13 @@ function logRuntimeFailure (error: unknown): void {
  * The region covers the Esri map and is focusable (tabindex -1), so the
  * [tabindex] rule would let it take every click, drag and wheel. It lets them
  * through to the Esri map; its legend and map controls still take theirs.
+ *
+ * The rule that gives the viewer's controls their clicks back has zero
+ * specificity (:where), so any pointer-events rule of the runtime's own wins:
+ * its invisible skip link must not take the clicks meant for the button under it.
  */
 const RUNTIME_OVERLAY_CSS = `
-.audiom-runtime-overlay button,
-.audiom-runtime-overlay a,
-.audiom-runtime-overlay input,
-.audiom-runtime-overlay select,
-.audiom-runtime-overlay textarea,
-.audiom-runtime-overlay [role="dialog"],
-.audiom-runtime-overlay [role="menu"],
-.audiom-runtime-overlay [tabindex],
-.audiom-runtime-overlay aside { pointer-events: auto; }
+:where(.audiom-runtime-overlay) :where(button, a, input, select, textarea, [role="dialog"], [role="menu"], [tabindex], aside) { pointer-events: auto; }
 .audiom-runtime-overlay { background: transparent; }
 .audiom-runtime-overlay [data-audiom-viewer] { background-color: transparent !important; }
 .audiom-runtime-overlay [id$="-visual-map"] { pointer-events: none; }
