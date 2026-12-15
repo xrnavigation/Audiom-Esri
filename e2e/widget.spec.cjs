@@ -325,6 +325,38 @@ test.describe.serial('bundled widget live window', () => {
     await expect(heading).toBeHidden()
   })
 
+  test('the Go To dialog\'s disabled buttons have no gradient', async () => {
+    await pressOnMap(page, 'Shift+G')
+    const goTo = page.getByRole('dialog', { name: 'Go To' })
+    await expect(goTo).toBeVisible()
+    try {
+      // The dialog's content loads on first open; Go is disabled until a place is chosen.
+      await expect(goTo.getByRole('button', { name: 'Go', exact: true })).toBeDisabled()
+      const disabled = await goTo.locator('button:disabled').evaluateAll((buttons) =>
+        buttons.map((button) => ({ name: button.textContent.trim(), image: getComputedStyle(button).backgroundImage })))
+      expect(disabled.length).toBeGreaterThan(0)
+      for (const button of disabled) expect(button.image, button.name).toBe('none')
+    } finally {
+      await goTo.getByRole('button', { name: 'Close' }).click()
+      await expect(goTo).toBeHidden()
+    }
+  })
+
+  test('the runtime\'s text is 16px and its footer has a surface over the Esri map', async () => {
+    await openMainMenu(page)
+    const fontSize = await page.getByRole('menuitem', { name: 'Layers', exact: true }).evaluate((node) => getComputedStyle(node).fontSize)
+    expect(fontSize).toBe('16px')
+    const footer = await page.getByRole('link', { name: 'Powered by Audiom' }).evaluate((node) => {
+      // The first painted box from the link up to the viewer, which the widget keeps clear.
+      for (let box = node; box && !box.hasAttribute('data-audiom-viewer'); box = box.parentElement) {
+        const background = getComputedStyle(box).backgroundColor
+        if (background !== 'rgba(0, 0, 0, 0)' && background !== 'transparent') return background
+      }
+      return 'transparent'
+    })
+    expect(footer).not.toBe('transparent')
+  })
+
   test('the mouse pans and zooms the Esri map through the runtime overlay', async () => {
     const box = await page.locator('#audiom-esri-map').boundingBox()
     // Below the legend and left of the map buttons, over the map itself.
