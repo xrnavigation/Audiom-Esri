@@ -212,6 +212,15 @@ describe('Audiom runtime widget', () => {
 
   it('renders an Esri map in the widget for bundled mode', async () => {
     const created: Array<{ container: HTMLElement, map: unknown }> = []
+    const views: Array<{ padding?: unknown }> = []
+    // jsdom has no ResizeObserver; the browsers the widget runs in do.
+    const resized: Array<() => void> = []
+    ;(globalThis as any).ResizeObserver = class {
+      constructor (callback: () => void) { resized.push(callback) }
+      observe () {}
+      unobserve () {}
+      disconnect () {}
+    }
     setMapModuleLoader(async (modules) => {
       if (modules[0] === 'esri/layers/GraphicsLayer') {
         return [class GraphicsLayer {
@@ -225,10 +234,13 @@ describe('Audiom runtime widget', () => {
       class MapView {
         container: HTMLElement
         map: unknown
+        padding?: unknown
         constructor (properties: { container: HTMLElement, map: unknown }) {
           this.container = properties.container
           this.map = properties.map
           created.push(properties)
+          views.push(this)
+          properties.container.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 800 }) as DOMRect
           properties.container.dataset.mapMounted = 'true'
         }
         destroy () {}
@@ -267,11 +279,24 @@ describe('Audiom runtime widget', () => {
     // region, below its header and beside its menu, not over them.
     const region = document.createElement('div')
     region.id = 'audiom-bundled-visual-map'
+    region.getBoundingClientRect = () => ({ left: 1, top: 151, right: 399, bottom: 540 }) as DOMRect
     await React.act(async () => {
       runtimeConfigs[0].container.appendChild(region)
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
     expect(region.querySelector('button[aria-label="Zoom in"]')).not.toBeNull()
+    // The Esri view's centre is the map region the viewer leaves uncovered...
+    expect(views[0].padding).toEqual({ top: 151, right: 1, bottom: 260, left: 1 })
+    // ...less the legend once it mounts there.
+    const legend = document.createElement('div')
+    legend.setAttribute('data-audiom-legend', '')
+    legend.getBoundingClientRect = () => ({ left: 9, top: 159, right: 233, bottom: 431 }) as DOMRect
+    await React.act(async () => {
+      region.appendChild(legend)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(views[0].padding).toEqual({ top: 151, right: 1, bottom: 260, left: 233 })
+    expect(resized.length).toBeGreaterThan(0)
     expect(publishedMapViews).toEqual([expect.objectContaining({
       mapWidgetId: 'audiom-bundled',
       isActive: true,
@@ -282,6 +307,7 @@ describe('Audiom runtime widget', () => {
     expect((created[0].map as { properties: { portalItem?: { id: string } } }).properties.portalItem?.id).toBe('item-1')
     expect((created[0] as { center?: [number, number] }).center).toEqual([-77.45, 38.77])
     setMapModuleLoader(null)
+    delete (globalThis as any).ResizeObserver
   })
 
   it('does not reload the point module or reinstall view watches while idle', async () => {

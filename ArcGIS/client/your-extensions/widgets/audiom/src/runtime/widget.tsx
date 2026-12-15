@@ -45,8 +45,10 @@ import {
   writeMountedSurface,
   type FeatureClickPoint,
   type HitDetails,
-  type MountedMapSurface
+  type MountedMapSurface,
+  type MountedMapView
 } from './esriMapSurface'
+import { samePadding, uncoveredViewPadding } from './viewPadding'
 import { isWebMercatorWkid, Wkid } from './spatialReference'
 import type { ReportedAvatar } from './reportedAvatar'
 import { ownedMapDataSourceId, publishOwnedMapView } from './publishMapView'
@@ -517,6 +519,7 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
   const popupGeneration = useRef(0)
   const showMapControls = sanitizedConfig.showMapControls !== false
   useEsriLegendSync(mapSurface?.view as unknown as EsriFloorView | undefined, runtimeStyle, runtimeLocation === RuntimeLocation.Bundled)
+  useUncoveredViewPadding(mapSurface?.view, mapRegion)
   // Only the bundled map is an Esri map other widgets can select. Standalone
   // embed is an iframe and must not publish a view. The data source id is
   // captured with the view; recreating the JimuMapView would destroy it.
@@ -765,6 +768,49 @@ function useRuntimeMapRegion (overlay: React.RefObject<HTMLDivElement>): HTMLEle
     return () => { observer.disconnect() }
   }, [overlay])
   return region
+}
+
+/**
+ * Keeps the Esri view's padding on what the runtime's viewer leaves
+ * uncovered: its map region, less the legend in it. A goTo on the indicator
+ * then centres it there, not under the legend or the menu. The region, its
+ * legend and the view are watched for size changes; the legend for mounting.
+ */
+function useUncoveredViewPadding (view: MountedMapView | undefined, region: HTMLElement | null): void {
+  useEffect(() => {
+    const container = view?.container
+    if (!view || !container || !region) return
+    let legend: Element | null = null
+    const update = (): void => {
+      if (view.destroyed) return
+      const next = uncoveredViewPadding(
+        container.getBoundingClientRect(),
+        region.getBoundingClientRect(),
+        legend?.getBoundingClientRect() ?? null
+      )
+      if (!samePadding(view.padding, next)) view.padding = next
+    }
+    const sizes = new ResizeObserver(update)
+    sizes.observe(container)
+    sizes.observe(region)
+    const findLegend = (): void => {
+      const next = region.querySelector('[data-audiom-legend]')
+      if (next === legend) return
+      if (legend) sizes.unobserve(legend)
+      legend = next
+      if (legend) sizes.observe(legend)
+      update()
+    }
+    const mounts = new MutationObserver(findLegend)
+    mounts.observe(region, { childList: true, subtree: true })
+    findLegend()
+    update()
+    return () => {
+      sizes.disconnect()
+      mounts.disconnect()
+      if (!view.destroyed) view.padding = { top: 0, right: 0, bottom: 0, left: 0 }
+    }
+  }, [view, region])
 }
 
 /**

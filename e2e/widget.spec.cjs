@@ -341,6 +341,44 @@ test.describe.serial('bundled widget live window', () => {
   })
 })
 
+for (const viewport of [{ width: 400, height: 800 }, { width: 800, height: 700 }]) {
+  test(`at ${viewport.width}x${viewport.height} the avatar is not under the runtime's legend or menu`, async ({ browser }) => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport })
+    const page = await context.newPage()
+    try {
+      await page.goto(liveUrl, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByRole('status').filter({ hasText: /layers\)\. ready$/ })).toHaveCount(1)
+      const versionAlert = page.getByRole('alert').filter({ hasText: 'higher version' })
+      if (await versionAlert.count()) await versionAlert.getByRole('button', { name: 'Close' }).click()
+      const indicator = page.getByRole('button', { name: 'Audiom navigation indicator' })
+      await expect(indicator).toBeVisible()
+      // A step recentres the Esri map on the avatar.
+      await pressOnMap(page, 'ArrowUp')
+      await expect.poll(async () => indicator.evaluate((node) => {
+        const box = node.getBoundingClientRect()
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+        return hit === node || node.contains(hit) ? 'indicator' : (hit?.outerHTML || '').slice(0, 120)
+      })).toBe('indicator')
+      // Not merely uncovered at its edge: centred in the larger free part of
+      // the runtime's map region, right of or below its legend.
+      await expect.poll(async () => indicator.evaluate((node) => {
+        const box = node.getBoundingClientRect()
+        const region = document.querySelector('[id$="-visual-map"]').getBoundingClientRect()
+        const legend = document.querySelector('[data-audiom-legend]').getBoundingClientRect()
+        const right = { left: legend.right, top: region.top, right: region.right, bottom: region.bottom }
+        const below = { left: region.left, top: legend.bottom, right: region.right, bottom: region.bottom }
+        const area = (r) => Math.max(0, r.right - r.left) * Math.max(0, r.bottom - r.top)
+        const free = area(right) >= area(below) ? right : below
+        const dx = box.x + box.width / 2 - (free.left + free.right) / 2
+        const dy = box.y + box.height / 2 - (free.top + free.bottom) / 2
+        return Math.round(Math.hypot(dx, dy))
+      })).toBeLessThan(4)
+    } finally {
+      await context.close()
+    }
+  })
+}
+
 test('a sound pack that failed while the map opened loads on sound-on, and the error leaves the status', async ({ browser }) => {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })
   const page = await context.newPage()
