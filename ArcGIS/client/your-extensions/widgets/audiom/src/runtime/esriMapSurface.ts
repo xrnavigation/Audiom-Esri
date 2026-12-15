@@ -92,6 +92,8 @@ export interface MountedMapView {
   }
   navigation?: { browserTouchPanEnabled?: boolean, mouseWheelZoomEnabled?: boolean }
   container?: HTMLElement
+  /** Screen margin the view leaves out of its centre: what the runtime's viewer covers. */
+  padding?: { top?: number, right?: number, bottom?: number, left?: number }
   ui?: {
     components?: string[]
   }

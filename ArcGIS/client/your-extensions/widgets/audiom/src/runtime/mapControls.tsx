@@ -322,7 +322,7 @@ function ControlButton (props: {
       disabled={disabled}
       onClick={props.onClick}
     >
-      <span className="maplibregl-ctrl-icon" aria-hidden="true" style={props.iconStyle} />
+      <span className="audiom-map-ctrl-icon" aria-hidden="true" style={props.iconStyle} />
     </button>
   )
 }
@@ -351,6 +351,10 @@ const COMPASS_ICON ='url("data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22h
  * Plain class names in a style element. Experience Builder's css-loader
  * hashes the class names of an imported stylesheet, so these rules would
  * match nothing from a .css file.
+ *
+ * The icons have their own class, not MapLibre's maplibregl-ctrl-icon: the
+ * runtime's dark theme inverts that class for MapLibre's black images, and
+ * these icons are already drawn light in dark theme.
  */
 const MAP_CONTROLS_CSS = `
 .audiom-map-controls { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; color: #333; }
@@ -362,7 +366,7 @@ const MAP_CONTROLS_CSS = `
   box-sizing: border-box; background-color: transparent; color: inherit; cursor: pointer;
 }
 .audiom-map-controls .maplibregl-ctrl-group button + button { border-top: 1px solid #ddd; }
-.audiom-map-controls button .maplibregl-ctrl-icon {
+.audiom-map-controls button .audiom-map-ctrl-icon {
   display: block; width: 100%; height: 100%; background-color: currentColor; background-image: none;
   background-repeat: no-repeat; background-position: 50%;
   -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
@@ -370,18 +374,18 @@ const MAP_CONTROLS_CSS = `
   -webkit-mask-size: 29px 29px; mask-size: 29px 29px;
 }
 .audiom-map-controls button:disabled { cursor: not-allowed; }
-.audiom-map-controls button:disabled .maplibregl-ctrl-icon { opacity: 0.25; }
+.audiom-map-controls button:disabled .audiom-map-ctrl-icon { opacity: 0.25; }
 @media (hover: hover) {
   .audiom-map-controls button:not(:disabled):hover { background-color: rgba(0, 0, 0, 0.05); }
 }
 .audiom-map-controls button:not(:disabled):active { background-color: rgba(0, 0, 0, 0.05); }
 .audiom-map-controls button:focus:focus-visible { outline: none; box-shadow: 0 0 2px 2px #0096ff; }
-.audiom-map-controls button.maplibregl-ctrl-zoom-out .maplibregl-ctrl-icon { -webkit-mask-image: ${ZOOM_OUT_ICON}; mask-image: ${ZOOM_OUT_ICON}; }
-.audiom-map-controls button.maplibregl-ctrl-zoom-in .maplibregl-ctrl-icon { -webkit-mask-image: ${ZOOM_IN_ICON}; mask-image: ${ZOOM_IN_ICON}; }
-.audiom-map-controls button.maplibregl-ctrl-fullscreen .maplibregl-ctrl-icon { -webkit-mask-image: ${FULLSCREEN_ICON}; mask-image: ${FULLSCREEN_ICON}; }
-.audiom-map-controls button.maplibregl-ctrl-shrink .maplibregl-ctrl-icon { -webkit-mask-image: ${SHRINK_ICON}; mask-image: ${SHRINK_ICON}; }
+.audiom-map-controls button.maplibregl-ctrl-zoom-out .audiom-map-ctrl-icon { -webkit-mask-image: ${ZOOM_OUT_ICON}; mask-image: ${ZOOM_OUT_ICON}; }
+.audiom-map-controls button.maplibregl-ctrl-zoom-in .audiom-map-ctrl-icon { -webkit-mask-image: ${ZOOM_IN_ICON}; mask-image: ${ZOOM_IN_ICON}; }
+.audiom-map-controls button.maplibregl-ctrl-fullscreen .audiom-map-ctrl-icon { -webkit-mask-image: ${FULLSCREEN_ICON}; mask-image: ${FULLSCREEN_ICON}; }
+.audiom-map-controls button.maplibregl-ctrl-shrink .audiom-map-ctrl-icon { -webkit-mask-image: ${SHRINK_ICON}; mask-image: ${SHRINK_ICON}; }
 /* Compass stays a two-tone image. A mask would flatten the south triangle. */
-.audiom-map-controls button.maplibregl-ctrl-compass .maplibregl-ctrl-icon {
+.audiom-map-controls button.maplibregl-ctrl-compass .audiom-map-ctrl-icon {
   background-color: transparent; -webkit-mask-image: none; mask-image: none; background-image: ${COMPASS_ICON};
 }
 .audiom-map-controls .audiom-map-recenter { display: flex; align-items: center; justify-content: center; color: inherit; }
@@ -395,7 +399,7 @@ const MAP_CONTROLS_CSS = `
   .audiom-map-controls[data-theme="dark"] button:not(:disabled):hover { background-color: var(--control-active-background, #e9eef4); color: var(--control-active-text, #04203e); }
 }
 .audiom-map-controls[data-theme="dark"] button:not(:disabled):active { background-color: var(--control-active-background, #e9eef4); color: var(--control-active-text, #04203e); }
-.audiom-map-controls[data-theme="dark"] button.maplibregl-ctrl-compass .maplibregl-ctrl-icon { background-image: ${COMPASS_DARK_ICON}; }
+.audiom-map-controls[data-theme="dark"] button.maplibregl-ctrl-compass .audiom-map-ctrl-icon { background-image: ${COMPASS_DARK_ICON}; }
 .${PSEUDO_FULLSCREEN_CLASS} {
   position: fixed !important; inset: 0 !important; width: 100% !important; height: 100% !important; z-index: 10000 !important;
 }

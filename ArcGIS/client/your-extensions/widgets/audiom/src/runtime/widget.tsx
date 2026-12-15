@@ -45,8 +45,10 @@ import {
   writeMountedSurface,
   type FeatureClickPoint,
   type HitDetails,
-  type MountedMapSurface
+  type MountedMapSurface,
+  type MountedMapView
 } from './esriMapSurface'
+import { samePadding, uncoveredViewPadding } from './viewPadding'
 import { isWebMercatorWkid, Wkid } from './spatialReference'
 import type { ReportedAvatar } from './reportedAvatar'
 import { ownedMapDataSourceId, publishOwnedMapView } from './publishMapView'
@@ -517,6 +519,7 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
   const popupGeneration = useRef(0)
   const showMapControls = sanitizedConfig.showMapControls !== false
   useEsriLegendSync(mapSurface?.view as unknown as EsriFloorView | undefined, runtimeStyle, runtimeLocation === RuntimeLocation.Bundled)
+  useUncoveredViewPadding(mapSurface?.view, mapRegion)
   // Only the bundled map is an Esri map other widgets can select. Standalone
   // embed is an iframe and must not publish a view. The data source id is
   // captured with the view; recreating the JimuMapView would destroy it.
@@ -725,26 +728,27 @@ function logRuntimeFailure (error: unknown): void {
  * map, so the region's own content stays focusable and readable by screen
  * readers but is not drawn. The map controls are portalled into the region.
  * The region's legend (data-audiom-legend: Levels and Data Sources) is drawn
- * at the map's top left, where the Audiom map draws it.
+ * at the map's top left, where the Audiom map draws it. Its subtitles layer
+ * (data-map-subtitles) is drawn too, over the Esri map where the runtime
+ * places it.
  *
  * The region covers the Esri map and is focusable (tabindex -1), so the
  * [tabindex] rule would let it take every click, drag and wheel. It lets them
  * through to the Esri map; its legend and map controls still take theirs.
+ *
+ * The rule that gives the viewer's controls their clicks back has zero
+ * specificity (:where), so any pointer-events rule of the runtime's own wins:
+ * its invisible skip link must not take the clicks meant for the button under it.
+ * It leaves the subtitles alone: the runtime gives their pause button and
+ * scrolling text pointer events itself, and their focusable text must not
+ * take drags meant for the map.
  */
 const RUNTIME_OVERLAY_CSS = `
-.audiom-runtime-overlay button,
-.audiom-runtime-overlay a,
-.audiom-runtime-overlay input,
-.audiom-runtime-overlay select,
-.audiom-runtime-overlay textarea,
-.audiom-runtime-overlay [role="dialog"],
-.audiom-runtime-overlay [role="menu"],
-.audiom-runtime-overlay [tabindex],
-.audiom-runtime-overlay aside { pointer-events: auto; }
+:where(.audiom-runtime-overlay) :where(button, a, input, select, textarea, [role="dialog"], [role="menu"], [tabindex], aside):not(:where([data-map-subtitles] *)) { pointer-events: auto; }
 .audiom-runtime-overlay { background: transparent; }
 .audiom-runtime-overlay [data-audiom-viewer] { background-color: transparent !important; }
 .audiom-runtime-overlay [id$="-visual-map"] { pointer-events: none; }
-.audiom-runtime-overlay [id$="-visual-map"] > :not(.audiom-map-controls):not(:has([data-audiom-legend])),
+.audiom-runtime-overlay [id$="-visual-map"] > :not(.audiom-map-controls):not([data-map-subtitles]):not(:has([data-audiom-legend])),
 .audiom-runtime-overlay [id$="-visual-map"] > :has([data-audiom-legend]) > :not([data-audiom-legend]) {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
   clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0;
@@ -769,6 +773,49 @@ function useRuntimeMapRegion (overlay: React.RefObject<HTMLDivElement>): HTMLEle
     return () => { observer.disconnect() }
   }, [overlay])
   return region
+}
+
+/**
+ * Keeps the Esri view's padding on what the runtime's viewer leaves
+ * uncovered: its map region, less the legend in it. A goTo on the indicator
+ * then centres it there, not under the legend or the menu. The region, its
+ * legend and the view are watched for size changes; the legend for mounting.
+ */
+function useUncoveredViewPadding (view: MountedMapView | undefined, region: HTMLElement | null): void {
+  useEffect(() => {
+    const container = view?.container
+    if (!view || !container || !region) return
+    let legend: Element | null = null
+    const update = (): void => {
+      if (view.destroyed) return
+      const next = uncoveredViewPadding(
+        container.getBoundingClientRect(),
+        region.getBoundingClientRect(),
+        legend?.getBoundingClientRect() ?? null
+      )
+      if (!samePadding(view.padding, next)) view.padding = next
+    }
+    const sizes = new ResizeObserver(update)
+    sizes.observe(container)
+    sizes.observe(region)
+    const findLegend = (): void => {
+      const next = region.querySelector('[data-audiom-legend]')
+      if (next === legend) return
+      if (legend) sizes.unobserve(legend)
+      legend = next
+      if (legend) sizes.observe(legend)
+      update()
+    }
+    const mounts = new MutationObserver(findLegend)
+    mounts.observe(region, { childList: true, subtree: true })
+    findLegend()
+    update()
+    return () => {
+      sizes.disconnect()
+      mounts.disconnect()
+      if (!view.destroyed) view.padding = { top: 0, right: 0, bottom: 0, left: 0 }
+    }
+  }, [view, region])
 }
 
 /**

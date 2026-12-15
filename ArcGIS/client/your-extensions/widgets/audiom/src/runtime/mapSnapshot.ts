@@ -10,6 +10,23 @@ import { isWebMercatorWkid, webMercatorToLonLat, Wkid } from './spatialReference
 export type SnapshotSource = SourceSnapshot['sources'][number]
 type RecordGeometry = HostRecord['geometry']
 
+/** A contract 1.3 source field. A heatmap's statistics are its `number` fields. */
+export interface SourceField {
+  name: string
+  alias: string
+  type: 'number' | 'string' | 'date' | 'other'
+}
+
+/**
+ * A snapshot source with the layer's own field catalog and display field
+ * (contract 1.3). The widget sends these only to a runtime that answered
+ * hello with 1.3 or newer.
+ */
+export type CatalogSource = SnapshotSource & {
+  fields?: SourceField[]
+  displayField?: string | null
+}
+
 /** Rule outputs per attribute row for a source's rules file and map type: the runtime's evaluateRecords. */
 export type EvaluateRecords = (
   rulesUrl: string,
@@ -23,6 +40,7 @@ export type EvaluateRecords = (
  * Send `{ sources }` alone; the contract rejects any other key.
  */
 export interface MapSnapshot extends SourceSnapshot {
+  sources: CatalogSource[]
   /** Configured sources with the eye off: in the legend, not navigable. */
   unavailable: string[]
   queriedLayers?: SnapshotLayer[]
@@ -179,7 +197,7 @@ export function snapshotFromMapView (
   dataSourceId: string,
   mapTypes?: readonly SnapshotMapTypeHint[]
 ): MapSnapshot {
-  const sources: SnapshotSource[] = []
+  const sources: CatalogSource[] = []
   const unavailable: string[] = []
   const layers = jimuMapView?.view?.map?.allLayers || jimuMapView?.map?.allLayers
   if (!layers) return { sources, unavailable }
@@ -212,8 +230,9 @@ export function snapshotFromMapView (
     const bound = hint ? true : supported && !hidden
     const rulesUrl = rulesUrlForLayer(layer, mapTypes)
     const records: HostRecord[] = []
+    const fields = contractFields(layer.fields)
     // The contract's types are read-only; recordCount is raised below.
-    const source: { -readonly [K in keyof SnapshotSource]: SnapshotSource[K] } = {
+    const source: { -readonly [K in keyof CatalogSource]: CatalogSource[K] } = {
       id: sourceId,
       name: hint?.title || layer.title || sourceId,
       geometryFamily: FAMILY_BY_TYPE[layer.geometryType || ''] || 'none',
@@ -224,7 +243,9 @@ export function snapshotFromMapView (
       // if more records were actually emitted.
       recordCount: layer.serviceFeatureCount || 0,
       status: { type: 'complete' },
-      records
+      records,
+      ...(fields && { fields }),
+      displayField: layer.displayField || null
     }
     sources.push(source)
     // Out of scale stays navigable. A closed eye does not.
@@ -511,6 +532,49 @@ function fieldCatalog (fields: SnapshotLayer['fields']): SnapshotLayer['fields']
   if (typeof list.forEach === 'function') list.forEach(push)
   else Array.from(list).forEach(push)
   return catalog
+}
+
+/**
+ * Esri field types, in the JavaScript API's and the REST service's spelling,
+ * as contract field types. A 64-bit integer is `other`: layerloader's rule,
+ * which the website applies to the same service, offers no such statistic.
+ */
+const CONTRACT_FIELD_TYPES: Record<string, SourceField['type']> = {
+  double: 'number',
+  single: 'number',
+  integer: 'number',
+  'small-integer': 'number',
+  long: 'number',
+  string: 'string',
+  date: 'date',
+  'date-only': 'date',
+  'time-only': 'date',
+  'timestamp-offset': 'date',
+  esriFieldTypeDouble: 'number',
+  esriFieldTypeSingle: 'number',
+  esriFieldTypeInteger: 'number',
+  esriFieldTypeSmallInteger: 'number',
+  esriFieldTypeLong: 'number',
+  esriFieldTypeString: 'string',
+  esriFieldTypeDate: 'date',
+  esriFieldTypeDateOnly: 'date',
+  esriFieldTypeTimeOnly: 'date',
+  esriFieldTypeTimestampOffset: 'date'
+}
+
+/**
+ * The layer's field catalog as contract 1.3 source fields, in the layer's
+ * order. Object ids, global ids, guids, geometry, blobs, rasters and XML are
+ * `other`. Undefined when the layer publishes no fields.
+ */
+function contractFields (fields: SnapshotLayer['fields']): SourceField[] | undefined {
+  const catalog = fieldCatalog(fields)
+  if (!catalog) return undefined
+  return catalog.map((field) => ({
+    name: field.name as string,
+    alias: field.alias || (field.name as string),
+    type: CONTRACT_FIELD_TYPES[field.type || ''] || 'other'
+  }))
 }
 
 /** A service folder. Children are the sources. The folder title is the service name. */
@@ -1169,11 +1233,12 @@ function recordFields (
   const attributes = feature.attributes || {}
   const objectId = layer.objectIdField ? attributes[layer.objectIdField] : attributes.OBJECTID ?? attributes.objectid
   const recordId = objectId != null ? String(objectId) : `${layerId}-${recordsFallbackId(feature)}`
+  const fieldTypes = new Map((contractFields(layer.fields) || []).map((field) => [field.name, field.type]))
   // A rules file reads the service columns as the service wrote them, so a
   // ruled record keeps every scalar column unconverted.
   const styled: Record<string, StyleValue> = hasRules
-    ? { ...styleAttributes(attributes), ...serviceAttributes(attributes) }
-    : styleAttributes(attributes)
+    ? { ...styleAttributes(attributes, fieldTypes), ...serviceAttributes(attributes) }
+    : styleAttributes(attributes, fieldTypes)
   // A rules file already named the plot, including level suffixes. Do not
   // replace that with the raw popup title. The type-column fallback below is
   // not a rules file.
@@ -1293,10 +1358,20 @@ const SOUND_KEYS = [
 const LEVEL_KEYS = ['levelName', 'passable']
 
 /**
- * Keep rule outputs Audiom already computed, plus the numeric columns a
- * heatmap quantizes. Do not invent colors or patterns.
+ * Keep rule outputs Audiom already computed, the numeric columns a heatmap
+ * quantizes, and the text columns that name and describe a region. Do not
+ * invent colors or patterns.
+ *
+ * A column the layer types as a number is sent as a number even when the
+ * service wrote it as text, so the heatmap can quantize it. A column the
+ * layer types as text keeps its text: a census GEOID is an identifier, and
+ * numbering it made it a statistic. A column the catalog does not type is
+ * numbered when its text is a number, as before the catalog was read.
  */
-function styleAttributes (attributes: Record<string, unknown>): Record<string, StyleValue> {
+function styleAttributes (
+  attributes: Record<string, unknown>,
+  fieldTypes: ReadonlyMap<string, SourceField['type']> = new Map()
+): Record<string, StyleValue> {
   const kept: Record<string, StyleValue> = {}
   putStyle(kept, 'name', typeof attributes.name === 'string' ? attributes.name : attributes.Name)
   putStyle(kept, 'Name', attributes.Name)
@@ -1305,19 +1380,23 @@ function styleAttributes (attributes: Record<string, unknown>): Record<string, S
   for (const key of LEVEL_KEYS) putStyle(kept, key, attributes[key])
   for (const [key, value] of Object.entries(attributes)) {
     if (kept[key] != null) continue
+    if (typeof value !== 'number' && typeof value !== 'string') continue
+    const type = fieldTypes.get(key)
     const numeric = typeof value === 'number'
       ? value
-      : typeof value === 'string' && value.trim()
+      : value.trim() && (type === undefined || type === 'number')
         ? Number(value)
         : Number.NaN
-    if (!Number.isFinite(numeric)) continue
     // A parcel column is not an Audiom step bound. Copying minstep or
     // maxstep hides the plot, and the step then says Empty Space.
     if (key === 'minstep' || key === 'maxstep') {
-      kept[`_${key}`] = numeric
+      if (Number.isFinite(numeric)) kept[`_${key}`] = numeric
       continue
     }
-    kept[key] = numeric
+    if (Number.isFinite(numeric)) kept[key] = numeric
+    // Other text is kept. Text in a number column has no value to quantize
+    // and is dropped.
+    else if (typeof value === 'string' && type !== 'number') kept[key] = value
   }
   return kept
 }

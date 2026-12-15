@@ -12,7 +12,7 @@ import {
 import { labelStyle } from '@xrnavigation/audiom-runtime/labels'
 import { AUDIOM_LABEL_LAYER_ID, labelsForFeatures, labelSymbolPaint, queriedLabelsMatchLevel, thinLabels, type LabelFeature, type LabelGraphicSpec, type ScreenLabel } from './audiomLabels'
 import { applyAudiomLabels, applyAudiomSymbols, restoreAudiomLabels, restoreAudiomSymbols, VectorStyleMode, type LabelLayer, type SymbolLayer, type SymbolModules } from './audiomSymbols'
-import { FALLBACK_LAYER_SOURCE_ID, hitRecord, type MapSnapshot, type SnapshotLayer, type SnapshotMapTypeHint, type SnapshotMapView } from './mapSnapshot'
+import { FALLBACK_LAYER_SOURCE_ID, hitRecord, type CatalogSource, type MapSnapshot, type SnapshotLayer, type SnapshotMapTypeHint, type SnapshotMapView } from './mapSnapshot'
 import { AUDIOM_AVATAR_LAYER_ID } from './chrome'
 import { showAvatar, type FeatureClickPoint, type MountedMapSurface } from './esriMapSurface'
 import { lonLatToWebMercator, Wkid } from './spatialReference'
@@ -22,9 +22,28 @@ import { RUNTIME_LOCALES, RUNTIME_TRANSLATIONS, runtimeLocale } from './runtimeL
 
 /**
  * The contract version this host implements. 1.1 adds host movement, styles,
- * and the fence; 1.2 the record the map hit-tested under the avatar.
+ * and the fence; 1.2 the record the map hit-tested under the avatar; 1.3 each
+ * source's field catalog and display field.
  */
-export const HOST_CONTRACT_VERSION = '1.2'
+export const HOST_CONTRACT_VERSION = '1.3'
+
+/** True when a runtime's `major.minor` contract version is at least this one. */
+function contractAtLeast (version: string | undefined, major: number, minor: number): boolean {
+  const [runtimeMajor, runtimeMinor] = (version || '').split('.').map(Number)
+  if (!Number.isFinite(runtimeMajor) || !Number.isFinite(runtimeMinor)) return false
+  return runtimeMajor > major || (runtimeMajor === major && runtimeMinor >= minor)
+}
+
+/**
+ * A snapshot source as this runtime's contract takes it. A runtime older than
+ * 1.3 rejects a source carrying `fields` or `displayField`, and infers its
+ * statistics from the records instead.
+ */
+function sourceForRuntime (source: CatalogSource, runtimeContract: string | undefined): SnapshotSource {
+  if (contractAtLeast(runtimeContract, 1, 3)) return source
+  const { fields: _fields, displayField: _displayField, ...older } = source
+  return older
+}
 
 type SnapshotSource = SourceSnapshot['sources'][number]
 type Direction = 'up' | 'down' | 'left' | 'right'
@@ -153,6 +172,8 @@ export function startBundledRuntime (options: BundledRuntimeOptions): BundledRun
   let drawnSurface: MountedMapSurface | null = null
   // The runtime's last status, shown again when the error over it clears.
   let runtimeStatus = ''
+  // The contract version the runtime answered hello with.
+  let runtimeContract: string | undefined
 
   const handle = {
     lastError: '',
@@ -273,7 +294,9 @@ export function startBundledRuntime (options: BundledRuntimeOptions): BundledRun
     version: (window as { jimuConfig?: { exbVersion?: string } }).jimuConfig?.exbVersion || 'unknown',
     contractVersion: HOST_CONTRACT_VERSION,
     capabilities: ['existing-map']
-  })).then(() => undefined)
+  })).then((answer) => {
+    runtimeContract = answer.payload.contractVersion
+  })
   handle.ready.catch(fail)
 
   handle.bindSurface = (next) => {
@@ -349,7 +372,7 @@ export function startBundledRuntime (options: BundledRuntimeOptions): BundledRun
     stateRevision += 1
     const revision = stateRevision
     await handle.runtime.replaceSources(message({
-      snapshot: { sources: snapshot.sources },
+      snapshot: { sources: snapshot.sources.map((source) => sourceForRuntime(source, runtimeContract)) },
       stateRevision: revision
     }))
     handle.appliedSources = snapshot.sources.length

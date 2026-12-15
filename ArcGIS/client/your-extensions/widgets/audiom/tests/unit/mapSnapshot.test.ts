@@ -1,5 +1,40 @@
 import { hitRecord, snapshotFeaturesFromMapView, snapshotFromMapView, snapshotRecords, type MapSnapshot } from '../../src/runtime/mapSnapshot'
 import { setMapModuleLoader } from '../../src/runtime/esriMapSurface'
+import { webMercatorToLonLat } from '../../src/runtime/spatialReference'
+import * as fs from 'fs'
+import * as path from 'path'
+
+/** The Hawaii Census tract layer the browser tests serve, as its service publishes it. */
+const HAWAII = path.join(__dirname, '../../../../../../../e2e/fixtures/hawaii-census')
+function hawaiiFixture (name: string) {
+  return JSON.parse(fs.readFileSync(path.join(HAWAII, name), 'utf8'))
+}
+
+/** The tract layer with its first three tracts, projected to longitude and latitude as the query returns them. */
+function hawaiiTractLayer () {
+  const service = hawaiiFixture('tract-layer.json')
+  const page = hawaiiFixture('tract-query-first-3.json')
+  const features = page.features.map((feature: { attributes: Record<string, unknown>, geometry: { rings: number[][][] } }) => ({
+    attributes: feature.attributes,
+    geometry: {
+      rings: feature.geometry.rings.map((ring) => ring.map(([x, y]) => {
+        const point = webMercatorToLonLat(x, y)
+        return [point.longitude, point.latitude]
+      }))
+    }
+  }))
+  return {
+    id: 'tracts',
+    title: service.name,
+    type: 'feature',
+    visible: true,
+    geometryType: 'polygon',
+    objectIdField: service.objectIdField,
+    displayField: service.displayField,
+    fields: service.fields,
+    features
+  }
+}
 
 /** Every record across the snapshot's sources, with the source each came from. */
 function records (snapshot: MapSnapshot) {
@@ -1422,8 +1457,9 @@ describe('map snapshot', () => {
       { id: 'units', title: 'Units', mapType: 'indoor', rulesFileUrl: 'https://audiom.net/rules/esri-indoor.json' }
     ])
 
+    // displayField is contract 1.3; the runtime host drops it for an older runtime.
     expect(Object.keys(snapshot.sources[0]).sort()).toEqual([
-      'disposition', 'geometryFamily', 'id', 'mapType', 'name', 'recordCount', 'records', 'rulesRef', 'status'
+      'displayField', 'disposition', 'geometryFamily', 'id', 'mapType', 'name', 'recordCount', 'records', 'rulesRef', 'status'
     ])
     expect(snapshot.sources[0]).toEqual(expect.objectContaining({
       id: 'units',
@@ -1479,5 +1515,94 @@ describe('map snapshot', () => {
     const painted = snapshot.queriedLayers?.[0].features?.[0].attributes
     expect(painted?.fill).toBe('#e7ecef')
     expect(snapshot.queriedLayers?.[0].rulesRef).toBe('https://audiom.net/rules/esri-indoor.json')
+  })
+
+  it('carries the Hawaii tract layer\'s own field catalog, typed for the contract, and its display field', () => {
+    const tracts = hawaiiTractLayer()
+    const snapshot = snapshotFromMapView({
+      map: { allLayers: { forEach (fn) { fn(tracts) } } }
+    }, 'widget-1', [{ id: 'tracts', title: 'Tracts', enabled: true, mapType: 'heatmap' }])
+    const [source] = snapshot.sources
+    expect(source.displayField).toBe('NAME')
+    expect(source.fields?.slice(0, 8)).toEqual([
+      { name: 'OBJECTID', alias: 'Object ID', type: 'other' },
+      { name: 'GEOID', alias: 'Geographic Identifier - FIPS Code', type: 'string' },
+      { name: 'ALAND', alias: 'Area of Land (Square Meters)', type: 'number' },
+      { name: 'AWATER', alias: 'Area of Water (Square Meters)', type: 'number' },
+      { name: 'NAME', alias: 'Name', type: 'string' },
+      { name: 'State', alias: 'State', type: 'string' },
+      { name: 'County', alias: 'County', type: 'string' },
+      { name: 'B03002_001E', alias: 'Total Population', type: 'number' }
+    ])
+    // Every service field is sent, in the layer's order.
+    expect(source.fields?.map((field) => field.name)).toEqual(tracts.fields.map((field: { name: string }) => field.name))
+  })
+
+  it('types the JavaScript API field names and falls back to the name for a missing alias', () => {
+    const fields = [
+      { name: 'FID', type: 'oid' }, { name: 'a', type: 'double' }, { name: 'b', type: 'single' },
+      { name: 'c', type: 'integer' }, { name: 'd', type: 'small-integer' }, { name: 'e', type: 'big-integer' },
+      { name: 'f', type: 'long' }, { name: 'g', type: 'string' }, { name: 'h', type: 'date' },
+      { name: 'i', type: 'date-only' }, { name: 'j', type: 'time-only' }, { name: 'k', type: 'timestamp-offset' },
+      { name: 'l', type: 'global-id' }, { name: 'm', type: 'guid' }, { name: 'n', type: 'geometry' },
+      { name: 'o', type: 'blob' }, { name: 'p', type: 'raster' }, { name: 'q', type: 'xml' },
+      { name: 'r', alias: 'Area', type: 'esriFieldTypeSmallInteger' }, { name: 's', type: 'esriFieldTypeDate' }
+    ]
+    const snapshot = snapshotFromMapView({
+      map: { allLayers: { forEach (fn) { fn({ id: 'plain', title: 'Plain', type: 'feature', visible: true, geometryType: 'polygon', fields }) } } }
+    }, 'widget-1')
+    const [source] = snapshot.sources
+    // A 64-bit integer is not a statistic: layerloader's rule, which the
+    // website applies to the same service, does not offer it.
+    expect(source.fields?.map((field) => field.type)).toEqual([
+      'other', 'number', 'number', 'number', 'number', 'other', 'number', 'string', 'date',
+      'date', 'date', 'date', 'other', 'other', 'other', 'other', 'other', 'other', 'number', 'date'
+    ])
+    expect(source.fields?.[0]).toEqual({ name: 'FID', alias: 'FID', type: 'other' })
+    expect(source.fields?.[18]).toEqual({ name: 'r', alias: 'Area', type: 'number' })
+    // A layer without a display field says so.
+    expect(source.displayField).toBeNull()
+  })
+
+  it('keeps a tract\'s text columns as text and its numbers as numbers when the source has no rules file', () => {
+    const tracts = hawaiiTractLayer()
+    const snapshot = snapshotFromMapView({
+      map: { allLayers: { forEach (fn) { fn(tracts) } } }
+    }, 'widget-1', [{ id: 'tracts', title: 'Tracts', enabled: true, mapType: 'heatmap' }])
+    const [first] = snapshotRecords(snapshot)
+    expect(first.attributes).toEqual(expect.objectContaining({
+      NAME: 'Census Tract 201',
+      State: 'Hawaii',
+      County: 'Hawaii County',
+      GEOID: '15001020100',
+      ALAND: 251395863,
+      B03002_001E: 4752
+    }))
+  })
+
+  it('numbers a numeric field the service sent as text, and leaves a text field holding digits as text', () => {
+    const snapshot = snapshotFromMapView({
+      map: {
+        allLayers: {
+          forEach (fn) {
+            fn({
+              id: 'tracts',
+              title: 'Tracts',
+              type: 'feature',
+              visible: true,
+              geometryType: 'polygon',
+              fields: [{ name: 'GEOID', type: 'string' }, { name: 'ALAND', type: 'double' }],
+              features: [{
+                attributes: { OBJECTID: 1, GEOID: '15001020100', ALAND: '251395863' },
+                geometry: { rings: [[[-155.2, 19.7], [-155.1, 19.7], [-155.1, 19.8], [-155.2, 19.7]]] }
+              }]
+            })
+          }
+        }
+      }
+    }, 'widget-1')
+    const [record] = snapshotRecords(snapshot)
+    expect(record.attributes.GEOID).toBe('15001020100')
+    expect(record.attributes.ALAND).toBe(251395863)
   })
 })

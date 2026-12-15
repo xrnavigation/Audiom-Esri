@@ -25,3 +25,4 @@ __pycache__
 /docs/_site
 /tmp/
 ArcGIS/server/public/apps/e2e-live/
+ArcGIS/server/public/apps/e2e-heatmap/

@@ -1,0 +1,5 @@
+{
+	"id": "bundled-heatmap-browser-test",
+	"kind": "internal",
+	"reason": "Add a heatmap fixture to the bundled widget's browser tests: the public Hawaii Census web map opened as a heatmap, with the raw tract service JSON saved, and a test that steps into a tract and checks the legend's Statistic list offers census measures and not GEOID or the Shape__Area and Shape__Length columns. Test-only; the widget behaves the same."
+}

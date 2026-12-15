@@ -1,9 +1,10 @@
 const { createRequire } = require('node:module')
 const { join } = require('node:path')
 const { test, expect } = createRequire(join(__dirname, '../../Audiom-Front-End/package.json'))('@playwright/test')
-const { ORIGIN, APP_ID } = require('./experience.cjs')
+const { ORIGIN, APP_ID, HEATMAP_APP_ID } = require('./experience.cjs')
 
 const liveUrl = `${ORIGIN}/experience/${APP_ID}/`
+const heatmapUrl = `${ORIGIN}/experience/${HEATMAP_APP_ID}/`
 const LEVELS_SOURCE = '19c06d1cbaf-layer-5'
 const UNITS_SOURCE = '19c06d1cbaf-layer-6'
 
@@ -112,10 +113,32 @@ test.describe.serial('bundled widget live window', () => {
     await expect(themed).toHaveAttribute('data-theme', 'light')
   })
 
+  test('in dark theme the map control icons are light and unfiltered', async () => {
+    await page.getByRole('button', { name: 'Switch to dark mode' }).click()
+    try {
+      for (const name of ['Zoom in', 'Zoom out', 'Reset bearing to north', 'Enter fullscreen']) {
+        const icon = page.getByRole('button', { name }).locator('span')
+        const look = await icon.evaluate((node) => {
+          const style = getComputedStyle(node)
+          return { filter: style.filter, color: style.backgroundColor, image: style.backgroundImage }
+        })
+        expect(look.filter, name).toBe('none')
+        if (name === 'Reset bearing to north') {
+          // The compass is a two-tone image; the dark one draws its north arrow in #eef2f6.
+          expect(look.image, name).toContain('eef2f6')
+        } else {
+          const [r, g, b] = look.color.match(/\d+/g).map(Number)
+          expect(0.2126 * r + 0.7152 * g + 0.0722 * b, `${name} ${look.color}`).toBeGreaterThan(180)
+        }
+      }
+    } finally {
+      await page.getByRole('button', { name: 'Switch to light mode' }).click()
+    }
+  })
+
   test('enable sounds focuses the audio map and the mute button toggles', async () => {
-    // A mouse click can land on the skip link that shows over this button while it has focus.
-    await page.getByRole('button', { name: 'Enable sounds and skip to map' }).focus()
-    await page.keyboard.press('Enter')
+    // A real mouse click: the runtime's invisible skip link must not take it.
+    await page.getByRole('button', { name: 'Enable sounds and skip to map' }).click()
     await expect(audioMap(page)).toBeFocused()
     await expect(audioMap(page)).toHaveText('Audio map is on')
     await page.getByRole('button', { name: 'Mute Global Sounds' }).click()
@@ -302,6 +325,38 @@ test.describe.serial('bundled widget live window', () => {
     await expect(heading).toBeHidden()
   })
 
+  test('the Go To dialog\'s disabled buttons have no gradient', async () => {
+    await pressOnMap(page, 'Shift+G')
+    const goTo = page.getByRole('dialog', { name: 'Go To' })
+    await expect(goTo).toBeVisible()
+    try {
+      // The dialog's content loads on first open; Go is disabled until a place is chosen.
+      await expect(goTo.getByRole('button', { name: 'Go', exact: true })).toBeDisabled()
+      const disabled = await goTo.locator('button:disabled').evaluateAll((buttons) =>
+        buttons.map((button) => ({ name: button.textContent.trim(), image: getComputedStyle(button).backgroundImage })))
+      expect(disabled.length).toBeGreaterThan(0)
+      for (const button of disabled) expect(button.image, button.name).toBe('none')
+    } finally {
+      await goTo.getByRole('button', { name: 'Close' }).click()
+      await expect(goTo).toBeHidden()
+    }
+  })
+
+  test('the runtime\'s text is 16px and its footer has a surface over the Esri map', async () => {
+    await openMainMenu(page)
+    const fontSize = await page.getByRole('menuitem', { name: 'Layers', exact: true }).evaluate((node) => getComputedStyle(node).fontSize)
+    expect(fontSize).toBe('16px')
+    const footer = await page.getByRole('link', { name: 'Powered by Audiom' }).evaluate((node) => {
+      // The first painted box from the link up to the viewer, which the widget keeps clear.
+      for (let box = node; box && !box.hasAttribute('data-audiom-viewer'); box = box.parentElement) {
+        const background = getComputedStyle(box).backgroundColor
+        if (background !== 'rgba(0, 0, 0, 0)' && background !== 'transparent') return background
+      }
+      return 'transparent'
+    })
+    expect(footer).not.toBe('transparent')
+  })
+
   test('the mouse pans and zooms the Esri map through the runtime overlay', async () => {
     const box = await page.locator('#audiom-esri-map').boundingBox()
     // Below the legend and left of the map buttons, over the map itself.
@@ -317,6 +372,90 @@ test.describe.serial('bundled widget live window', () => {
     await expect.poll(async () => (await esriView(page)).zoom).toBeGreaterThan(before.zoom)
   })
 })
+
+for (const viewport of [{ width: 400, height: 800 }, { width: 800, height: 700 }]) {
+  test(`at ${viewport.width}x${viewport.height} the avatar is not under the runtime's legend or menu`, async ({ browser }) => {
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport })
+    const page = await context.newPage()
+    try {
+      await page.goto(liveUrl, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByRole('status').filter({ hasText: /layers\)\. ready$/ })).toHaveCount(1)
+      const versionAlert = page.getByRole('alert').filter({ hasText: 'higher version' })
+      if (await versionAlert.count()) await versionAlert.getByRole('button', { name: 'Close' }).click()
+      const indicator = page.getByRole('button', { name: 'Audiom navigation indicator' })
+      await expect(indicator).toBeVisible()
+      // A step recentres the Esri map on the avatar.
+      await pressOnMap(page, 'ArrowUp')
+      await expect.poll(async () => indicator.evaluate((node) => {
+        const box = node.getBoundingClientRect()
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+        return hit === node || node.contains(hit) ? 'indicator' : (hit?.outerHTML || '').slice(0, 120)
+      })).toBe('indicator')
+      // Not merely uncovered at its edge: centred in the larger free part of
+      // the runtime's map region, right of or below its legend.
+      await expect.poll(async () => indicator.evaluate((node) => {
+        const box = node.getBoundingClientRect()
+        const region = document.querySelector('[id$="-visual-map"]').getBoundingClientRect()
+        const legend = document.querySelector('[data-audiom-legend]').getBoundingClientRect()
+        const right = { left: legend.right, top: region.top, right: region.right, bottom: region.bottom }
+        const below = { left: region.left, top: legend.bottom, right: region.right, bottom: region.bottom }
+        const area = (r) => Math.max(0, r.right - r.left) * Math.max(0, r.bottom - r.top)
+        const free = area(right) >= area(below) ? right : below
+        const dx = box.x + box.width / 2 - (free.left + free.right) / 2
+        const dy = box.y + box.height / 2 - (free.top + free.bottom) / 2
+        return Math.round(Math.hypot(dx, dy))
+      })).toBeLessThan(4)
+    } finally {
+      await context.close()
+    }
+  })
+}
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 400, height: 800 }]) {
+test(`at ${viewport.width}x${viewport.height} a step shows the map subtitles over the Esri map`, async ({ browser }) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport })
+  const page = await context.newPage()
+  try {
+    await page.goto(liveUrl, { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('status').filter({ hasText: /layers\)\. ready$/ })).toHaveCount(1)
+    const versionAlert = page.getByRole('alert').filter({ hasText: 'higher version' })
+    if (await versionAlert.count()) await versionAlert.getByRole('button', { name: 'Close' }).click()
+    await expect(page.getByRole('button', { name: 'Audiom navigation indicator' })).toBeVisible()
+    await pressOnMap(page, 'ArrowUp')
+    const caption = page.getByRole('region', { name: 'Map subtitles' })
+    await expect(caption).toHaveCount(1)
+    await expect.poll(async () => {
+      const box = await caption.boundingBox()
+      return box ? Math.min(box.width, box.height) : 0
+    }).toBeGreaterThan(20)
+    const look = await caption.evaluate((node) => {
+      const layer = node.closest('[data-map-subtitles]')
+      return { clip: getComputedStyle(layer).clipPath, text: node.textContent }
+    })
+    expect(look.clip).toBe('none')
+    expect(look.text).not.toBe('')
+    // As on the website, a caption that does not scroll lets drags and clicks
+    // through to the map; the runtime gives its text pointer events only to scroll.
+    const text = await caption.evaluate((node) => {
+      const box = node.querySelector('[tabindex]')
+      return { scrollable: box.dataset.scrollable === 'true', events: getComputedStyle(box).pointerEvents }
+    })
+    if (!text.scrollable) expect(text.events).toBe('none')
+    // Paused, the caption stays up while it is measured.
+    await caption.getByRole('button', { name: 'Pause subtitles' }).click()
+    const box = await caption.boundingBox()
+    const map = await page.locator('#audiom-esri-map').boundingBox()
+    expect(box.x).toBeGreaterThanOrEqual(map.x)
+    expect(box.y).toBeGreaterThanOrEqual(map.y)
+    expect(box.x + box.width).toBeLessThanOrEqual(map.x + map.width)
+    expect(box.y + box.height).toBeLessThanOrEqual(map.y + map.height)
+    // Wide enough to read, also on a narrow widget.
+    expect(box.width).toBeGreaterThan(200)
+  } finally {
+    await context.close()
+  }
+})
+}
 
 test('a sound pack that failed while the map opened loads on sound-on, and the error leaves the status', async ({ browser }) => {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })
@@ -334,6 +473,44 @@ test('a sound pack that failed while the map opened loads on sound-on, and the e
     await page.keyboard.press('Enter')
     await expect(audioMap(page)).toHaveText('Audio map is on')
     await expect(page.getByRole('status').first()).toHaveText('Using the existing map (5 layers). ready')
+  } finally {
+    await context.close()
+  }
+})
+
+test('a heatmap map offers the census statistics, not the tract geometry columns', async ({ browser }) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(heatmapUrl, { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('#audiom-esri-map')).toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: /\. ready$/ })).toHaveCount(1)
+    const versionAlert = page.getByRole('alert').filter({ hasText: 'higher version' })
+    if (await versionAlert.count()) await versionAlert.getByRole('button', { name: 'Close' }).click()
+
+    await page.getByRole('button', { name: 'Enable sounds and skip to map' }).focus()
+    await page.keyboard.press('Enter')
+    await expect(audioMap(page)).toHaveText('Audio map is on')
+
+    // The avatar starts in Census Tract 405; a step north stays inside it.
+    const before = await avatarLine(page)
+    await pressOnMap(page, 'ArrowUp')
+    await expect.poll(async () => (await avatarLine(page)).y).toBeGreaterThan(before.y)
+    await openSpeechLog(page)
+    await expect(speechLog(page)).toContainText('Census Tract 405')
+
+    // The heatmap legend holds the Statistic select.
+    await expect(page.locator('#legend-toggle-legend')).toBeVisible()
+    await openLegendSection(page, 'legend')
+    const statistic = page.getByRole('combobox', { name: 'Statistic' })
+    await expect(statistic).toBeVisible()
+    const fields = await statistic.locator('option').evaluateAll((options) => options.map((option) => option.value))
+    expect(fields).toContain('B03002_001E')
+    expect(fields).toContain('B03002_calc_pctNHOPIE')
+    // GEOID is a string identifier, and tract geometry measures are not statistics.
+    expect(fields).not.toContain('GEOID')
+    expect(fields).not.toContain('Shape__Area')
+    expect(fields).not.toContain('Shape__Length')
   } finally {
     await context.close()
   }
