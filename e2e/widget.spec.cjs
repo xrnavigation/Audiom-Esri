@@ -542,3 +542,38 @@ test('a heatmap map offers the census statistics, not the tract geometry columns
     await context.close()
   }
 })
+
+test('a heatmap starts with patterns and colours, and its legend turns patterns off and on', async ({ browser }) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })
+  const page = await context.newPage()
+  // The fill symbols of the Tract layer's renderer: picture-fill is a pattern.
+  const tractFill = () => page.evaluate(() => {
+    const manager = window._mapViewManager
+    const view = manager.getJimuMapViewById(manager.getAllJimuMapViewIds()[0]).view
+    const tract = view.map.allLayers.toArray().find((layer) => layer.type === 'feature' && layer.title === 'Tract')
+    const renderer = tract?.renderer
+    const symbols = [renderer?.symbol, ...(renderer?.classBreakInfos || []).map((info) => info.symbol)].filter(Boolean)
+    return [...new Set(symbols.map((symbol) => symbol.type))].join(',')
+  })
+  try {
+    await page.goto(heatmapUrl, { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('status').filter({ hasText: /\. ready$/ })).toHaveCount(1)
+    const versionAlert = page.getByRole('alert').filter({ hasText: 'higher version' })
+    if (await versionAlert.count()) await versionAlert.getByRole('button', { name: 'Close' }).click()
+    await openLegendSection(page, 'legend')
+    const patterns = page.getByRole('checkbox', { name: 'Show Patterns' })
+    const colors = page.getByRole('checkbox', { name: 'Show Colors' })
+    await expect(patterns).toBeChecked()
+    await expect(colors).toBeChecked()
+    await expect.poll(tractFill, { message: 'first paint', timeout: 20000 }).toBe('picture-fill')
+    // The styled label covers its checkbox and takes the click, as a user's would.
+    const patternsLabel = page.locator('label').filter({ hasText: 'Show Patterns' })
+    await patternsLabel.click()
+    await expect(patterns).not.toBeChecked()
+    await expect.poll(tractFill, { message: 'patterns off', timeout: 20000 }).toBe('simple-fill')
+    await patternsLabel.click()
+    await expect.poll(tractFill, { message: 'patterns on', timeout: 20000 }).toBe('picture-fill')
+  } finally {
+    await context.close()
+  }
+})
