@@ -1,0 +1,6 @@
+{
+	"id": "bundled-widget-legend-padding-recenter",
+	"category": "Fixed",
+	"summary": "In the bundled widget, opening or closing a legend section no longer moves the map, and the \"Recenter map on avatar\" icon sits in the middle of its button.",
+	"details": "The view padding chose between the part of the map region right of the legend and the part below it by area, so closing the last open section flipped it to the part below and the map jumped. The padding now always leaves out the legend's width, which does not change when a section opens or closes. The map buttons' general rule gave every button display: block and outranked the recenter button's flex centring, so its icon sat at the left edge."
+}

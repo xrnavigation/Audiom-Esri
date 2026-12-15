@@ -388,7 +388,8 @@ const MAP_CONTROLS_CSS = `
 .audiom-map-controls button.maplibregl-ctrl-compass .audiom-map-ctrl-icon {
   background-color: transparent; -webkit-mask-image: none; mask-image: none; background-image: ${COMPASS_ICON};
 }
-.audiom-map-controls .audiom-map-recenter { display: flex; align-items: center; justify-content: center; color: inherit; }
+/* button.audiom-map-recenter outranks the group's button { display: block }, which left the icon at the left edge. */
+.audiom-map-controls .maplibregl-ctrl-group button.audiom-map-recenter { display: flex; align-items: center; justify-content: center; color: inherit; }
 .audiom-map-controls .audiom-map-recenter svg { width: 1rem; height: 1rem; }
 .audiom-map-controls .audiom-map-recenter svg path { fill: currentColor; stroke: currentColor; }
 .audiom-map-controls[data-theme="dark"] { color: var(--control-text, #eef2f6); }

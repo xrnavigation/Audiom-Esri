@@ -252,6 +252,36 @@ test.describe.serial('bundled widget live window', () => {
     await expect(speechLog(page)).not.toContainText('Map has one data source only.')
   })
 
+  test('opening and closing legend sections does not move the Esri map', async () => {
+    // The view padding follows the legend's size through a ResizeObserver,
+    // which runs before the next frame: read after two frames.
+    const centre = () => page.evaluate(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      const manager = window._mapViewManager
+      const view = manager.getJimuMapViewById(manager.getAllJimuMapViewIds()[0]).view
+      const point = view.toScreen(view.center)
+      return `${Math.round(point.x)},${Math.round(point.y)}`
+    })
+    const start = await centre()
+    for (const id of ['sources', 'levels']) {
+      const toggle = page.locator(`#legend-toggle-${id}`)
+      for (const expanded of ['true', 'false']) {
+        if ((await toggle.getAttribute('aria-expanded')) !== expanded) await toggle.click()
+        await expect(toggle).toHaveAttribute('aria-expanded', expanded)
+        expect(await centre(), `${id} ${expanded}`).toBe(start)
+      }
+    }
+  })
+
+  test('the recenter icon sits in the middle of its button', async () => {
+    const offset = await page.getByRole('button', { name: 'Recenter map on avatar' }).evaluate((button) => {
+      const box = button.getBoundingClientRect()
+      const icon = button.querySelector('svg').getBoundingClientRect()
+      return Math.round(Math.hypot(icon.x + icon.width / 2 - (box.x + box.width / 2), icon.y + icon.height / 2 - (box.y + box.height / 2)))
+    })
+    expect(offset).toBeLessThan(2)
+  })
+
   test('the layer toggle hides Units on the Esri map and can show them again', async () => {
     await openLegendSection(page, 'sources')
     const units = page.locator(`[data-source-name="${UNITS_SOURCE}"]`)
@@ -391,16 +421,13 @@ for (const viewport of [{ width: 400, height: 800 }, { width: 800, height: 700 }
         const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
         return hit === node || node.contains(hit) ? 'indicator' : (hit?.outerHTML || '').slice(0, 120)
       })).toBe('indicator')
-      // Not merely uncovered at its edge: centred in the larger free part of
-      // the runtime's map region, right of or below its legend.
+      // Not merely uncovered at its edge: centred in the part of the runtime's
+      // map region right of its legend.
       await expect.poll(async () => indicator.evaluate((node) => {
         const box = node.getBoundingClientRect()
         const region = document.querySelector('[id$="-visual-map"]').getBoundingClientRect()
         const legend = document.querySelector('[data-audiom-legend]').getBoundingClientRect()
-        const right = { left: legend.right, top: region.top, right: region.right, bottom: region.bottom }
-        const below = { left: region.left, top: legend.bottom, right: region.right, bottom: region.bottom }
-        const area = (r) => Math.max(0, r.right - r.left) * Math.max(0, r.bottom - r.top)
-        const free = area(right) >= area(below) ? right : below
+        const free = { left: legend.right, top: region.top, right: region.right, bottom: region.bottom }
         const dx = box.x + box.width / 2 - (free.left + free.right) / 2
         const dy = box.y + box.height / 2 - (free.top + free.bottom) / 2
         return Math.round(Math.hypot(dx, dy))
