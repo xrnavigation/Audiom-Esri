@@ -1552,8 +1552,10 @@ describe('map snapshot', () => {
       map: { allLayers: { forEach (fn) { fn({ id: 'plain', title: 'Plain', type: 'feature', visible: true, geometryType: 'polygon', fields }) } } }
     }, 'widget-1')
     const [source] = snapshot.sources
+    // A 64-bit integer is not a statistic: layerloader's rule, which the
+    // website applies to the same service, does not offer it.
     expect(source.fields?.map((field) => field.type)).toEqual([
-      'other', 'number', 'number', 'number', 'number', 'number', 'number', 'string', 'date',
+      'other', 'number', 'number', 'number', 'number', 'other', 'number', 'string', 'date',
       'date', 'date', 'date', 'other', 'other', 'other', 'other', 'other', 'other', 'number', 'date'
     ])
     expect(source.fields?.[0]).toEqual({ name: 'FID', alias: 'FID', type: 'other' })

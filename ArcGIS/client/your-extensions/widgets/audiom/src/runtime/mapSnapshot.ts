@@ -534,13 +534,16 @@ function fieldCatalog (fields: SnapshotLayer['fields']): SnapshotLayer['fields']
   return catalog
 }
 
-/** Esri field types, in the JavaScript API's and the REST service's spelling, as contract field types. */
+/**
+ * Esri field types, in the JavaScript API's and the REST service's spelling,
+ * as contract field types. A 64-bit integer is `other`: layerloader's rule,
+ * which the website applies to the same service, offers no such statistic.
+ */
 const CONTRACT_FIELD_TYPES: Record<string, SourceField['type']> = {
   double: 'number',
   single: 'number',
   integer: 'number',
   'small-integer': 'number',
-  'big-integer': 'number',
   long: 'number',
   string: 'string',
   date: 'date',
@@ -551,7 +554,6 @@ const CONTRACT_FIELD_TYPES: Record<string, SourceField['type']> = {
   esriFieldTypeSingle: 'number',
   esriFieldTypeInteger: 'number',
   esriFieldTypeSmallInteger: 'number',
-  esriFieldTypeBigInteger: 'number',
   esriFieldTypeLong: 'number',
   esriFieldTypeString: 'string',
   esriFieldTypeDate: 'date',
