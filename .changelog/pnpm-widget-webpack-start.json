@@ -1,0 +1,6 @@
+{
+	"id": "pnpm-widget-webpack-start",
+	"category": "Fixed",
+	"summary": "The Experience Builder client compiles the bundled widget when pnpm installed its packages.",
+	"details": "pnpm does not hoist debug, supports-color, or layerloader to the widget node_modules root, so the overlay's old aliases never matched and webpack bundled Node builds and an unresolved rules shim. The overlay now finds those files in the pnpm store. An empty widget dist folder no longer fails the copy step."
+}
