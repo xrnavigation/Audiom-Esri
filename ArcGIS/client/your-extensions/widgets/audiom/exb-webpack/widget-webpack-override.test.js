@@ -51,6 +51,8 @@ async function main () {
   assert.ok(alias['supports-color$'] && fs.existsSync(alias['supports-color$']), 'supports-color must not use its Node entry')
   assert.ok(fs.existsSync(alias['@xrnavigation/layerloader/rules/mapboxRuleProcessor$']))
   assert.ok(fs.existsSync(alias['@xrnavigation/layerloader/rules/materializeRuntimeRuleSet$']))
+  assert.ok(fs.existsSync(alias['@xrnavigation/layerloader/esriStatisticFields$']),
+    'runtime 0.3.4 imports detectStatisticFields from the layerloader stand-in')
   assert.strictEqual(alias['react/jsx-runtime'], path.resolve(__dirname, '../../../../webpack/host-jsx-runtime.js'))
   assert.strictEqual(alias['audiom-front-end/runtime/exbEntry'], undefined, 'no Front-End entry is compiled')
 

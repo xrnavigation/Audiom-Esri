@@ -131,6 +131,7 @@ function aliasAudiomRuntime (config) {
   // The shim imports these subpaths. They are not linked at the widget root.
   aliasInstalled(aliases, '@xrnavigation/layerloader/rules/mapboxRuleProcessor', '@xrnavigation/layerloader/dist/rules/mapboxRuleProcessor.js')
   aliasInstalled(aliases, '@xrnavigation/layerloader/rules/materializeRuntimeRuleSet', '@xrnavigation/layerloader/dist/rules/materializeRuntimeRuleSet.js')
+  aliasInstalled(aliases, '@xrnavigation/layerloader/esriStatisticFields', '@xrnavigation/layerloader/dist/esriStatisticFields.js')
   // npm leaves empty node_modules/@turf folders inside turf packages. Webpack
   // stops there instead of using the hoisted package, then fails opening a
   // nested @turf/meta that was never installed.
