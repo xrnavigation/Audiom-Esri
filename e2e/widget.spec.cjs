@@ -379,6 +379,45 @@ for (const viewport of [{ width: 400, height: 800 }, { width: 800, height: 700 }
   })
 }
 
+for (const viewport of [{ width: 1280, height: 800 }, { width: 400, height: 800 }]) {
+test(`at ${viewport.width}x${viewport.height} a step shows the map subtitles over the Esri map`, async ({ browser }) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport })
+  const page = await context.newPage()
+  try {
+    await page.goto(liveUrl, { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('status').filter({ hasText: /layers\)\. ready$/ })).toHaveCount(1)
+    const versionAlert = page.getByRole('alert').filter({ hasText: 'higher version' })
+    if (await versionAlert.count()) await versionAlert.getByRole('button', { name: 'Close' }).click()
+    await expect(page.getByRole('button', { name: 'Audiom navigation indicator' })).toBeVisible()
+    await pressOnMap(page, 'ArrowUp')
+    const caption = page.getByRole('region', { name: 'Map subtitles' })
+    await expect(caption).toHaveCount(1)
+    await expect.poll(async () => {
+      const box = await caption.boundingBox()
+      return box ? Math.min(box.width, box.height) : 0
+    }).toBeGreaterThan(20)
+    const look = await caption.evaluate((node) => {
+      const layer = node.closest('[data-map-subtitles]')
+      return { clip: getComputedStyle(layer).clipPath, text: node.textContent }
+    })
+    expect(look.clip).toBe('none')
+    expect(look.text).not.toBe('')
+    // Paused, the caption stays up while it is measured.
+    await caption.getByRole('button', { name: 'Pause subtitles' }).click()
+    const box = await caption.boundingBox()
+    const map = await page.locator('#audiom-esri-map').boundingBox()
+    expect(box.x).toBeGreaterThanOrEqual(map.x)
+    expect(box.y).toBeGreaterThanOrEqual(map.y)
+    expect(box.x + box.width).toBeLessThanOrEqual(map.x + map.width)
+    expect(box.y + box.height).toBeLessThanOrEqual(map.y + map.height)
+    // Wide enough to read, also on a narrow widget.
+    expect(box.width).toBeGreaterThan(200)
+  } finally {
+    await context.close()
+  }
+})
+}
+
 test('a sound pack that failed while the map opened loads on sound-on, and the error leaves the status', async ({ browser }) => {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })
   const page = await context.newPage()
