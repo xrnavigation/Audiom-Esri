@@ -24,7 +24,9 @@ function area (box: Box): number {
 
 /**
  * The free part of the runtime's map region: the region itself, or, when its
- * legend sits inside it, the larger of the parts right of and below the legend.
+ * legend sits inside it, the part right of the legend. Only the legend's width
+ * counts: opening or closing a legend section changes its height, and the map
+ * must not move when it does.
  */
 export function freeMapArea (region: Box, legend: Box | null): Box {
   if (!legend) return region
@@ -36,8 +38,7 @@ export function freeMapArea (region: Box, legend: Box | null): Box {
   }
   if (area(overlap) === 0) return region
   const right = { top: region.top, right: region.right, bottom: region.bottom, left: Math.max(region.left, legend.right) }
-  const below = { top: Math.max(region.top, legend.bottom), right: region.right, bottom: region.bottom, left: region.left }
-  return area(right) >= area(below) ? right : below
+  return area(right) > 0 ? right : region
 }
 
 /** The view's padding that leaves the free part of the map region as its centre area. */
