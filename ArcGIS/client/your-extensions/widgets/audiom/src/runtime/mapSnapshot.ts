@@ -169,10 +169,11 @@ const FEATURE_LIMIT = 200
 /** Indoor units are the rooms. The first service page is one floor, and every other room says Empty Space. */
 const INDOOR_PAGE = 1000
 const INDOOR_FEATURE_CAP = 5000
-/** A filtered heatmap this size is the map, not a national extract. Page it
- * whole. The first service page is 50 tracts, and every other painted tract
- * then says Empty Space. */
-const HEATMAP_FEATURE_CAP = 2000
+/** A city heatmap this size is the map, not a national extract. Page it
+ * whole. Manassas Park is 5031 parcels. A 2000 cap kept the first service
+ * page, and every step off that page said Empty Space while the tooltip
+ * still named the painted plot. A national tract layer stays on the view. */
+const HEATMAP_FEATURE_CAP = 8000
 const LAYER_LOAD_TIMEOUT = 'Audiom layer load timed out'
 
 function withTimeout<T> (pending: Promise<T>, ms: number): Promise<T> {
@@ -677,20 +678,22 @@ async function queryLayerFeatures (
     // projection. A floor-filtered queryFeatures can return none while the
     // count is 239.
     copy.serviceFeatureCount = await countServiceFeatures(layer)
-    // A filtered heatmap small enough to be one map is paged whole. Stopping
-    // at the service's 50-row page leaves every other painted tract as Empty
-    // Space. A national count stays on the view page.
+    // A city heatmap is paged whole. Stopping at the service's first page
+    // leaves every other painted plot as Empty Space. A national count stays
+    // on the view, and that view is paged too: the first 200 rows are not
+    // the plots under the indicator.
     const filteredCount = copy.serviceFeatureCount || 0
     const pageHeatmap = !indoor && filteredCount > 0 && filteredCount <= HEATMAP_FEATURE_CAP
     if (pageHeatmap) {
       query.geometry = null
       query.spatialRelationship = undefined
     }
+    const pageInView = !indoor && !pageHeatmap && Boolean(viewExtent)
     const page = await queryFeaturePages(
       layer,
       query,
-      indoor || pageHeatmap,
-      pageHeatmap ? HEATMAP_FEATURE_CAP : undefined
+      indoor || pageHeatmap || pageInView,
+      pageHeatmap || pageInView ? HEATMAP_FEATURE_CAP : undefined
     )
     // The tract under the indicator must be in the snapshot or the step says Empty Space.
     const standing = await featuresAtIndicator(layer, indicator)

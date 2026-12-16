@@ -1379,6 +1379,107 @@ describe('map snapshot', () => {
     expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['Tract 1', 'Tract 2'])
   })
 
+  it('pages a city parcel heatmap whole so a later plot is not Empty Space', async () => {
+    const starts: Array<number | undefined> = []
+    let geometry: unknown = 'unset'
+    const ring = [[[-77.45, 38.77], [-77.44, 38.77], [-77.44, 38.78], [-77.45, 38.77]]]
+    const parcels = {
+      id: 'impervious',
+      title: 'percentImpervious_allMP_compare_naip',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'owners_name_1',
+      fields: [{ name: 'OBJECTID' }, { name: 'owners_name_1' }],
+      createQuery () { return {} },
+      queryFeatureCount () { return Promise.resolve(5031) },
+      queryFeatures (query: { start?: number, geometry?: unknown, outStatistics?: unknown }) {
+        if (query.outStatistics) return Promise.resolve({ features: [] })
+        starts.push(query.start)
+        geometry = query.geometry
+        if (!query.start) {
+          return Promise.resolve({
+            exceededTransferLimit: true,
+            features: [{
+              attributes: { OBJECTID: 1, owners_name_1: 'FIRST OWNER' },
+              geometry: { rings: ring }
+            }]
+          })
+        }
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 4000, owners_name_1: 'CITY OF MANASSAS PARK' },
+            geometry: { rings: ring }
+          }]
+        })
+      }
+    }
+    const snapshot = await snapshotFeaturesFromMapView({
+      view: { extent: { xmin: -77.48, ymin: 38.74, xmax: -77.42, ymax: 38.8 } },
+      map: { allLayers: { forEach (fn) { fn(parcels) } } }
+    }, 'map-1', [
+      { id: 'impervious', title: 'percentImpervious_allMP_compare_naip', enabled: true, mapType: 'heatmap' }
+    ])
+
+    expect(geometry).toBeNull()
+    expect(starts).toEqual([0, 1])
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual([
+      'FIRST OWNER',
+      'CITY OF MANASSAS PARK'
+    ])
+  })
+
+  it('pages every plot in the view when the heatmap is larger than one city', async () => {
+    const extent = { xmin: -77.48, ymin: 38.74, xmax: -77.42, ymax: 38.8 }
+    const starts: Array<number | undefined> = []
+    const ring = [[[-77.45, 38.77], [-77.44, 38.77], [-77.44, 38.78], [-77.45, 38.77]]]
+    const parcels = {
+      id: 'parcels',
+      title: 'Parcels',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'owners_name_1',
+      fields: [{ name: 'OBJECTID' }, { name: 'owners_name_1' }],
+      createQuery () { return {} },
+      queryFeatureCount () { return Promise.resolve(100000) },
+      queryFeatures (query: { start?: number, geometry?: unknown, outStatistics?: unknown }) {
+        if (query.outStatistics) return Promise.resolve({ features: [] })
+        expect(query.geometry).toBe(extent)
+        starts.push(query.start)
+        if (!query.start) {
+          return Promise.resolve({
+            exceededTransferLimit: true,
+            features: [{
+              attributes: { OBJECTID: 1, owners_name_1: 'FIRST OWNER' },
+              geometry: { rings: ring }
+            }]
+          })
+        }
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 201, owners_name_1: 'ON SCREEN' },
+            geometry: { rings: ring }
+          }]
+        })
+      }
+    }
+    const snapshot = await snapshotFeaturesFromMapView({
+      view: { extent },
+      map: { allLayers: { forEach (fn) { fn(parcels) } } }
+    }, 'map-1', [
+      { id: 'parcels', title: 'Parcels', enabled: true, mapType: 'heatmap' }
+    ])
+
+    expect(starts).toEqual([0, 1])
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual([
+      'FIRST OWNER',
+      'ON SCREEN'
+    ])
+  })
+
   it('keeps the Hawaii filter when the source omits Map Type and defaults to indoor', async () => {
     const where = "State = 'Hawaii'"
     const tracts = {

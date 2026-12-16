@@ -1,0 +1,6 @@
+{
+	"id": "manassas-parcel-step-name",
+	"category": "Fixed",
+	"summary": "Stepping on the Manassas Park map speaks the plot under the indicator instead of Empty Space.",
+	"details": "A city parcel heatmap of a few thousand features is paged whole into the audio snapshot. The previous 2000-feature cap kept only the first service page, so a step off that page had nothing to speak while the tooltip still showed the painted plot. A larger extract still follows the view, and that view is paged past its first 200 rows."
+}

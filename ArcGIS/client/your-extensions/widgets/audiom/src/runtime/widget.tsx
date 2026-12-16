@@ -1985,11 +1985,10 @@ function useBundledRuntime (
       // Do not await view.when() or map.when(). A portal item that the
       // portal cannot see leaves those promises pending, and the legend
       // then never reads the layers that did load.
-      // Query the whole service. Passing the drawn extent makes the page
-      // the current view, and the next snapshot then drops the indicator
-      // onto whichever plot is nearest in that page. The standing point is
-      // still merged in, so the room under the compass is not left off the
-      // first page. Indoor layers page past that cap on their own.
+      // A city heatmap is paged whole inside the snapshot. Passing this view's
+      // extent as the only page left later plots out, and the step then said
+      // Empty Space. The standing point is still merged in for a national
+      // extract that stays on the view page. Indoor layers page on their own.
       const reported = reportedRef.current
       const standingLongitude = reported?.longitude ?? longitudeRef.current
       const standingLatitude = reported?.latitude ?? latitudeRef.current
