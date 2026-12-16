@@ -11,6 +11,7 @@
  */
 const fs = require('fs')
 const path = require('path')
+const { createRequire } = require('module')
 const webpack = require('webpack')
 
 const WIDGET_ROOT = path.resolve(__dirname, '../your-extensions/widgets/audiom')
@@ -32,10 +33,79 @@ if (!fs.existsSync(path.join(widgetModules, '@xrnavigation', 'audiom-runtime', '
 console.log('Audiom webpack overlay')
 console.log('  widget packages:', widgetModules)
 
-/** Alias a package path inside the widget's node_modules, when it is installed. */
+function packageNameOf (request) {
+  const parts = request.split('/')
+  return request.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]
+}
+
+/** pnpm keeps transitive packages in .pnpm and does not hoist them. */
+function pnpmPackageRoot (packageName) {
+  const store = path.join(widgetModules, '.pnpm')
+  if (!fs.existsSync(store)) return null
+  const prefix = packageName.replace('/', '+') + '@'
+  const matches = fs.readdirSync(store).filter((name) => name.startsWith(prefix))
+  for (const name of matches) {
+    const root = path.join(store, name, 'node_modules', packageName)
+    if (fs.existsSync(path.join(root, 'package.json'))) return root
+  }
+  return null
+}
+
+function resolveInstalled (request) {
+  const hoisted = path.join(widgetModules, request)
+  if (fs.existsSync(hoisted)) return hoisted
+  const packageName = packageNameOf(request)
+  const relative = request.slice(packageName.length + 1)
+  const root = pnpmPackageRoot(packageName)
+  if (root && relative) {
+    try {
+      return createRequire(path.join(root, 'package.json')).resolve('./' + relative)
+    } catch (err) {
+      // This store entry does not contain the file. Try the runtime walk below.
+    }
+  } else if (root) {
+    return root
+  }
+  const runtimePkg = path.join(widgetModules, '@xrnavigation', 'audiom-runtime', 'package.json')
+  if (!fs.existsSync(runtimePkg)) return null
+  try {
+    return createRequire(runtimePkg).resolve(request)
+  } catch (err) {
+    return null
+  }
+}
+
+/** Alias a package file. `$` keeps a file target from swallowing subpath requests. */
+function aliasInstalled (aliases, request, lookup) {
+  const target = resolveInstalled(lookup || request)
+  if (target) aliases[request + '$'] = target
+}
+
+/** Alias a package directory inside the widget's node_modules, when it is installed. */
 function widgetPackage (aliases, request, relative) {
   const target = path.join(widgetModules, relative)
   if (fs.existsSync(target)) aliases[request] = target
+}
+
+function directoryHasFiles (dir) {
+  if (!fs.existsSync(dir)) return false
+  return fs.readdirSync(dir, { withFileTypes: true }).some((entry) => {
+    const child = path.join(dir, entry.name)
+    return entry.isFile() || (entry.isDirectory() && directoryHasFiles(child))
+  })
+}
+
+function ignoreEmptyWidgetDistCopy (config) {
+  const distDir = path.join(WIDGET_ROOT, 'dist')
+  if (directoryHasFiles(distDir)) return
+  for (const plugin of config.plugins || []) {
+    if (!plugin || !Array.isArray(plugin.patterns)) continue
+    for (const pattern of plugin.patterns) {
+      if (pattern && typeof pattern.from === 'string' && path.resolve(pattern.from) === distDir) {
+        pattern.noErrorOnMissing = true
+      }
+    }
+  }
 }
 
 function aliasAudiomRuntime (config) {
@@ -55,8 +125,13 @@ function aliasAudiomRuntime (config) {
     'react/jsx-dev-runtime': hostJsxRuntime
   }
   // Markdown's debug helper otherwise resolves the Node build (tty, util, os).
-  widgetPackage(aliases, 'debug', 'debug/src/browser.js')
-  widgetPackage(aliases, 'supports-color', 'supports-color/browser.js')
+  // pnpm does not hoist these next to the widget, so a plain node_modules path misses.
+  aliasInstalled(aliases, 'debug', 'debug/src/browser.js')
+  aliasInstalled(aliases, 'supports-color', 'supports-color/browser.js')
+  // The shim imports these subpaths. They are not linked at the widget root.
+  aliasInstalled(aliases, '@xrnavigation/layerloader/rules/mapboxRuleProcessor', '@xrnavigation/layerloader/dist/rules/mapboxRuleProcessor.js')
+  aliasInstalled(aliases, '@xrnavigation/layerloader/rules/materializeRuntimeRuleSet', '@xrnavigation/layerloader/dist/rules/materializeRuntimeRuleSet.js')
+  aliasInstalled(aliases, '@xrnavigation/layerloader/esriStatisticFields', '@xrnavigation/layerloader/dist/esriStatisticFields.js')
   // npm leaves empty node_modules/@turf folders inside turf packages. Webpack
   // stops there instead of using the hoisted package, then fails opening a
   // nested @turf/meta that was never installed.
@@ -138,6 +213,7 @@ function aliasAudiomRuntime (config) {
   // published build inlines those imports. Development does not: one inlined
   // program is large enough to freeze the builder tab while the widget loads.
   // Local chunks are served from this client.
+  ignoreEmptyWidgetDistCopy(config)
   if (process.env.NODE_ENV !== 'development' && webpackSupportsEagerImports()) {
     config.module.rules.push({
       test: WIDGET_CODE,

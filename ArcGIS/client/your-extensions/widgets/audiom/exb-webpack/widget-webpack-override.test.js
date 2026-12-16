@@ -46,6 +46,13 @@ async function main () {
   const alias = config.resolve.alias
   assert.strictEqual(alias['@xrnavigation/layerloader$'], path.join(__dirname, 'layerloader-rules.js'))
   assert.ok(fs.existsSync(alias['@xrnavigation/layerloader$']), 'the layerloader shim is used from its source folder')
+  assert.ok(alias['debug$'] && alias['debug$'].endsWith(path.join('src', 'browser.js')) && fs.existsSync(alias['debug$']),
+    'debug must be the browser build, including when pnpm does not hoist it')
+  assert.ok(alias['supports-color$'] && fs.existsSync(alias['supports-color$']), 'supports-color must not use its Node entry')
+  assert.ok(fs.existsSync(alias['@xrnavigation/layerloader/rules/mapboxRuleProcessor$']))
+  assert.ok(fs.existsSync(alias['@xrnavigation/layerloader/rules/materializeRuntimeRuleSet$']))
+  assert.ok(fs.existsSync(alias['@xrnavigation/layerloader/esriStatisticFields$']),
+    'runtime 0.3.4 imports detectStatisticFields from the layerloader stand-in')
   assert.strictEqual(alias['react/jsx-runtime'], path.resolve(__dirname, '../../../../webpack/host-jsx-runtime.js'))
   assert.strictEqual(alias['audiom-front-end/runtime/exbEntry'], undefined, 'no Front-End entry is compiled')
 
@@ -75,6 +82,16 @@ async function main () {
   assert.strictEqual(matches(eager, 'D:/client/your-extensions/widgets/audiom/node_modules/@xrnavigation/audiom-runtime/dist/in-process.js'), true)
   assert.strictEqual(matches(eager, 'D:/client/your-extensions/widgets/other/src/runtime/widget.tsx'), false)
   assert.ok(config.module.rules.some((rule) => rule.parser && rule.parser.url === false && matches(rule, 'x/dotpad/DotPadSDK-3.0.2.js')))
+
+  const distPattern = { from: path.resolve(__dirname, '../dist'), to: 'widgets/audiom/dist' }
+  const manifestPattern = { from: path.resolve(__dirname, '../manifest.json'), to: 'widgets/audiom/manifest.json' }
+  overlay([{
+    resolve: {},
+    module: { rules: [] },
+    plugins: [{ patterns: [distPattern, manifestPattern] }]
+  }])
+  assert.strictEqual(distPattern.noErrorOnMissing, true, 'an empty widget dist folder must not fail the copy step')
+  assert.strictEqual(manifestPattern.noErrorOnMissing, undefined)
 
   const development = { resolve: {}, module: { rules: [] } }
   process.env.NODE_ENV = 'development'
