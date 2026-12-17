@@ -1,0 +1,5 @@
+{
+	"id": "bundled-program-marker",
+	"kind": "internal",
+	"reason": "The widget release check greps the minified bundle for audiom-exb-program. That literal lived in the old Front-End session factory, which the published runtime does not include, so every Experience Builder build failed verification after the program had already compiled. The widget stamps the literal when it creates the in-process runtime. Speech, the map, and the snapshot are unchanged."
+}
