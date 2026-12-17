@@ -1,0 +1,5 @@
+{
+	"id": "bundled-host-hit-encounter-sound",
+	"category": "Fixed",
+	"summary": "In the bundled widget, stepping onto a plot or room drawn on the Esri map plays its statistic tone or its step sound, even when Audiom's own map data has nothing there."
+}

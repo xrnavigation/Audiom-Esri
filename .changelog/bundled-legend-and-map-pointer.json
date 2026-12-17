@@ -1,0 +1,6 @@
+{
+	"id": "bundled-legend-and-map-pointer",
+	"category": "Fixed",
+	"summary": "The bundled widget draws the runtime's Levels and Data Sources legend at the top left of the Esri map, and the mouse pans and zooms the Esri map again.",
+	"details": "The runtime's map region covered the Esri map and, being focusable, took every click, drag and wheel; it now lets them through, and only its legend and map buttons take clicks. The legend needs an Audiom runtime that marks it with data-audiom-legend."
+}

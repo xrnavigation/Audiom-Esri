@@ -1,0 +1,6 @@
+{
+	"id": "pnpm-layerloader-statistic-fields",
+	"category": "Fixed",
+	"summary": "The Experience Builder client compiles runtime 0.3.5's statistic-field import under pnpm.",
+	"details": "The layerloader stand-in re-exports detectStatisticFields, but pnpm does not link that file at the widget root. The overlay now aliases @xrnavigation/layerloader/esriStatisticFields to the installed file."
+}

@@ -39,6 +39,21 @@ const fakeManager = {
   removeChangeListener: jest.fn()
 }
 
+/**
+ * Jest cannot load the published runtime (its exports name only an `import`
+ * condition). A stand-in answers every contract call as applied.
+ */
+const runtimeConfigs: Array<{ container: HTMLElement, start?: unknown }> = []
+jest.mock('@xrnavigation/audiom-runtime/in-process', () => ({
+  createInProcessRuntime: (config: { container: HTMLElement, start?: unknown }) => {
+    runtimeConfigs.push(config)
+    return new Proxy({}, {
+      get: () => (message: object) => Promise.resolve({ ...message, payload: { status: 'applied' } })
+    })
+  }
+}), { virtual: true })
+jest.mock('@xrnavigation/audiom-runtime/labels', () => ({ labelStyle: (): null => null }), { virtual: true })
+
 jest.mock('../../src/utils/mapSyncManager', () => ({
   __esModule: true,
   AUTO_SYNC_LAYERS: true,
@@ -197,6 +212,15 @@ describe('Audiom runtime widget', () => {
 
   it('renders an Esri map in the widget for bundled mode', async () => {
     const created: Array<{ container: HTMLElement, map: unknown }> = []
+    const views: Array<{ padding?: unknown }> = []
+    // jsdom has no ResizeObserver; the browsers the widget runs in do.
+    const resized: Array<() => void> = []
+    ;(globalThis as any).ResizeObserver = class {
+      constructor (callback: () => void) { resized.push(callback) }
+      observe () {}
+      unobserve () {}
+      disconnect () {}
+    }
     setMapModuleLoader(async (modules) => {
       if (modules[0] === 'esri/layers/GraphicsLayer') {
         return [class GraphicsLayer {
@@ -210,10 +234,13 @@ describe('Audiom runtime widget', () => {
       class MapView {
         container: HTMLElement
         map: unknown
+        padding?: unknown
         constructor (properties: { container: HTMLElement, map: unknown }) {
           this.container = properties.container
           this.map = properties.map
           created.push(properties)
+          views.push(this)
+          properties.container.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 800 }) as DOMRect
           properties.container.dataset.mapMounted = 'true'
         }
         destroy () {}
@@ -230,6 +257,7 @@ describe('Audiom runtime widget', () => {
       }) as any,
       useMapWidgetIds: ['external-map'] as unknown as ImmutableArray<string>
     })
+    runtimeConfigs.length = 0
     const { container, unmount } = render(<Widget widgetId="audiom-bundled" />)
     expect(container.querySelector('iframe')).toBeNull()
     expect(container.querySelector('button')).toBeNull()
@@ -240,6 +268,35 @@ describe('Audiom runtime widget', () => {
     })
     expect(map!.getAttribute('data-map-mounted')).toBe('true')
     expect(map!.getAttribute('tabindex')).toBe('0')
+    // The runtime mounts its viewer in the overlay over the map, opening at the configured centre.
+    expect(runtimeConfigs).toHaveLength(1)
+    expect(runtimeConfigs[0].container.classList.contains('audiom-runtime-overlay')).toBe(true)
+    expect(runtimeConfigs[0].start).toEqual([-77.45, 38.77])
+    // The map controls drive the Esri view once it exists.
+    expect(container.querySelector('button[aria-label="Zoom in"]')).not.toBeNull()
+    expect(container.querySelector('button[aria-label="Recenter map on avatar"]')).not.toBeNull()
+    // Once the runtime's viewer has mounted, the controls sit in its map
+    // region, below its header and beside its menu, not over them.
+    const region = document.createElement('div')
+    region.id = 'audiom-bundled-visual-map'
+    region.getBoundingClientRect = () => ({ left: 1, top: 151, right: 399, bottom: 540 }) as DOMRect
+    await React.act(async () => {
+      runtimeConfigs[0].container.appendChild(region)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(region.querySelector('button[aria-label="Zoom in"]')).not.toBeNull()
+    // The Esri view's centre is the map region the viewer leaves uncovered...
+    expect(views[0].padding).toEqual({ top: 151, right: 1, bottom: 260, left: 1 })
+    // ...less the legend once it mounts there.
+    const legend = document.createElement('div')
+    legend.setAttribute('data-audiom-legend', '')
+    legend.getBoundingClientRect = () => ({ left: 9, top: 159, right: 233, bottom: 431 }) as DOMRect
+    await React.act(async () => {
+      region.appendChild(legend)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(views[0].padding).toEqual({ top: 151, right: 1, bottom: 260, left: 233 })
+    expect(resized.length).toBeGreaterThan(0)
     expect(publishedMapViews).toEqual([expect.objectContaining({
       mapWidgetId: 'audiom-bundled',
       isActive: true,
@@ -250,11 +307,12 @@ describe('Audiom runtime widget', () => {
     expect((created[0].map as { properties: { portalItem?: { id: string } } }).properties.portalItem?.id).toBe('item-1')
     expect((created[0] as { center?: [number, number] }).center).toEqual([-77.45, 38.77])
     setMapModuleLoader(null)
+    delete (globalThis as any).ResizeObserver
   })
 
   it('does not reload the point module or reinstall view watches while idle', async () => {
     let pointLoads = 0
-    let watchCalls = 0
+    const watched: string[] = []
     setMapModuleLoader(async (modules) => {
       if (modules[0] === 'esri/Graphic') {
         pointLoads += 1
@@ -276,8 +334,8 @@ describe('Audiom runtime widget', () => {
             properties.container.dataset.mapMounted = 'true'
           }
           toScreen () { return { x: 40, y: 50 } }
-          watch () {
-            watchCalls += 1
+          watch (name: string) {
+            watched.push(name)
             return { remove () {} }
           }
           on () { return { remove () {} } }
@@ -301,7 +359,8 @@ describe('Audiom runtime widget', () => {
     }
     expect(container.querySelector('button')).not.toBeNull()
     expect(pointLoads).toBe(1)
-    expect(watchCalls).toBe(3)
+    // Each property once: the placement's view frame, and the map controls' zoom, rotation and camera.
+    expect([...watched].sort()).toEqual(['camera', 'extent', 'rotation', 'size', 'stationary', 'zoom'])
     unmount()
     setMapModuleLoader(null)
   })

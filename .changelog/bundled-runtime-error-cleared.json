@@ -1,0 +1,6 @@
+{
+	"id": "bundled-runtime-error-cleared",
+	"category": "Fixed",
+	"summary": "In the bundled widget, once sound that failed to load loads on the next sound-on, the status stops saying Audiom could not load audio.",
+	"details": "The widget handles the runtime's contract 1.2 event onRuntimeErrorCleared, and the status line renders again when the error it shows is taken back. A browser test blocks the sound pack manifests while the map opens and checks the status after sound-on."
+}

@@ -1,17 +1,55 @@
-import {
-  GeometryFamily,
-  LayerDisposition,
-  type MapSnapshot,
-  type RecordSnapshot,
-  type SourceSnapshot,
-  SourceStatus
-} from '../../../../shared/audiom-runtime/src/types'
+import type { HostRecord, SourceSnapshot } from '@xrnavigation/audiom-runtime/contract'
 import { MapType } from '../../../../shared/audiom-client/AudiomSource'
 import { isDataSourceLayerType, isRasterLayerType } from '../utils/mapEnums'
 import { DISPLAY_NAME_FIELDS } from './featureFields'
 import { graphicName, loadMapModules } from './esriMapSurface'
-import { applyConfiguredRules } from './rulesStyle'
+import { applyConfiguredRules, rulesUrlForLayer } from './rulesStyle'
 import { isWebMercatorWkid, webMercatorToLonLat, Wkid } from './spatialReference'
+
+/** One source of the runtime contract's snapshot. */
+export type SnapshotSource = SourceSnapshot['sources'][number]
+type RecordGeometry = HostRecord['geometry']
+
+/** A contract 1.3 source field. A heatmap's statistics are its `number` fields. */
+export interface SourceField {
+  name: string
+  alias: string
+  type: 'number' | 'string' | 'date' | 'other'
+}
+
+/**
+ * A snapshot source with the layer's own field catalog and display field
+ * (contract 1.3). The widget sends these only to a runtime that answered
+ * hello with 1.3 or newer.
+ */
+export type CatalogSource = SnapshotSource & {
+  fields?: SourceField[]
+  displayField?: string | null
+}
+
+/** Rule outputs per attribute row for a source's rules file and map type: the runtime's evaluateRecords. */
+export type EvaluateRecords = (
+  rulesUrl: string,
+  mapType: SnapshotSource['mapType'],
+  attributes: Array<Record<string, unknown>>
+) => Promise<Array<Record<string, unknown> | null>>
+
+/**
+ * The runtime snapshot, plus what only the widget reads: the queried layer
+ * copies the paint uses, and the configured sources whose eye is off.
+ * Send `{ sources }` alone; the contract rejects any other key.
+ */
+export interface MapSnapshot extends SourceSnapshot {
+  sources: CatalogSource[]
+  /** Configured sources with the eye off: in the legend, not navigable. */
+  unavailable: string[]
+  queriedLayers?: SnapshotLayer[]
+}
+
+/** Every record in the snapshot, across its sources. */
+export function snapshotRecords (snapshot: SourceSnapshot): HostRecord[] {
+  return snapshot.sources.flatMap((source) => source.records)
+}
 
 /** Same fallback as Audiom-Front-End esriLayerSync. A mismatch misses the eye toggle. */
 export const FALLBACK_LAYER_SOURCE_ID = 'layer'
@@ -120,21 +158,22 @@ export interface SnapshotMapView {
   }
 }
 
-const FAMILY_BY_TYPE: Record<string, GeometryFamily> = {
-  point: GeometryFamily.Point,
-  multipoint: GeometryFamily.MultiPoint,
-  polyline: GeometryFamily.LineString,
-  polygon: GeometryFamily.Polygon
+const FAMILY_BY_TYPE: Record<string, SnapshotSource['geometryFamily']> = {
+  point: 'point',
+  multipoint: 'point',
+  polyline: 'line',
+  polygon: 'polygon'
 }
 
 const FEATURE_LIMIT = 200
 /** Indoor units are the rooms. The first service page is one floor, and every other room says Empty Space. */
 const INDOOR_PAGE = 1000
 const INDOOR_FEATURE_CAP = 5000
-/** A filtered heatmap this size is the map, not a national extract. Page it
- * whole. The first service page is 50 tracts, and every other painted tract
- * then says Empty Space. */
-const HEATMAP_FEATURE_CAP = 2000
+/** A city heatmap this size is the map, not a national extract. Page it
+ * whole. Manassas Park is 5031 parcels. A 2000 cap kept the first service
+ * page, and every step off that page said Empty Space while the tooltip
+ * still named the painted plot. A national tract layer stays on the view. */
+const HEATMAP_FEATURE_CAP = 8000
 const LAYER_LOAD_TIMEOUT = 'Audiom layer load timed out'
 
 function withTimeout<T> (pending: Promise<T>, ms: number): Promise<T> {
@@ -159,10 +198,10 @@ export function snapshotFromMapView (
   dataSourceId: string,
   mapTypes?: readonly SnapshotMapTypeHint[]
 ): MapSnapshot {
-  const sources: SourceSnapshot[] = []
-  const records: RecordSnapshot[] = []
+  const sources: CatalogSource[] = []
+  const unavailable: string[] = []
   const layers = jimuMapView?.view?.map?.allLayers || jimuMapView?.map?.allLayers
-  if (!layers) return { sources, records, dataSourceId }
+  if (!layers) return { sources, unavailable }
   const listed: SnapshotLayer[] = []
   layers.forEach((layer) => listed.push(layer))
   const floorFields = floorFieldsFromSnapshots(listed)
@@ -185,43 +224,72 @@ export function snapshotFromMapView (
         (typeof layer.queryFeatures === 'function' && typeof layer.createQuery === 'function')
       )
     const hidden = hint ? hint.enabled === false : layer.visible === false
-    const outOfScale = layer.scaleVisible === false
     // A configured or visible operational layer is a data source even before
     // its features are queried. Rule colors are painted later and must not
-    // hide the layer.
-    const bound = supported && !hidden
-    sources.push({
-      sourceId,
-      displayName: hint?.title || layer.title || sourceId,
-      geometryFamily: FAMILY_BY_TYPE[layer.geometryType || ''] || null,
-      mapType: mapTypeForLayer(layer, mapTypes),
-      rulesRef: layer.rulesRef?.trim() || null,
-      disposition: bound ? LayerDisposition.Bound : LayerDisposition.VisualOnly,
-      // The service total, when the geometry page was dropped. The loop below
-      // raises it if more records were actually emitted.
+    // hide the layer. A configuration with its eye off stays a bound source,
+    // so the legend counts it; the runtime is told it is unavailable.
+    const bound = hint ? true : supported && !hidden
+    const rulesUrl = rulesUrlForLayer(layer, mapTypes)
+    const records: HostRecord[] = []
+    const fields = contractFields(layer.fields)
+    // The contract's types are read-only; recordCount is raised below.
+    const source: { -readonly [K in keyof CatalogSource]: CatalogSource[K] } = {
+      id: sourceId,
+      name: hint?.title || layer.title || sourceId,
+      geometryFamily: FAMILY_BY_TYPE[layer.geometryType || ''] || 'none',
+      mapType: contractMapType(mapTypeForLayer(layer, mapTypes)),
+      rulesRef: rulesUrl ? { type: 'url', url: rulesUrl } : null,
+      disposition: bound ? 'bound' : 'visualOnly',
+      // The service total, when the geometry page was dropped. Raised below
+      // if more records were actually emitted.
       recordCount: layer.serviceFeatureCount || 0,
-      status: SourceStatus.Complete
-    })
+      status: { type: 'complete' },
+      records,
+      ...(fields && { fields }),
+      displayField: layer.displayField || null
+    }
+    sources.push(source)
+    // Out of scale stays navigable. A closed eye does not.
+    if (hint && hint.enabled === false) unavailable.push(sourceId)
     const features = (layer as SnapshotLayer & { features?: SnapshotFeature[] }).features
     if (!features?.length) return
     // A hidden configuration is still a layer with features. Dropping them
     // made the legend count 0. The eye, not this count, decides navigation.
     if ((!supported || hidden) && !hint) return
-    // Out of scale stays navigable. A closed eye does not.
-    const navigable = hint ? hint.enabled !== false : supported && (bound || outOfScale)
     const cap = isFloorLayer(layer, floorFields)
       ? INDOOR_FEATURE_CAP
       : Math.min(HEATMAP_FEATURE_CAP, Math.max(features.length, FEATURE_LIMIT))
     for (const feature of features.slice(0, cap)) {
-      const record = featureRecord(dataSourceId, sourceId, layer, feature, navigable)
+      const record = featureRecord(dataSourceId, sourceId, layer, feature, Boolean(rulesUrl))
       if (record) records.push(record)
     }
+    source.recordCount = Math.max(source.recordCount, records.length)
   })
-  for (const source of sources) {
-    const emitted = records.filter((record) => record.sourceId === source.sourceId).length
-    source.recordCount = Math.max(source.recordCount, emitted)
-  }
-  return { sources, records, dataSourceId }
+  return { sources, unavailable }
+}
+
+/**
+ * The record for a graphic the map hit-tested, keyed and named as the
+ * snapshot would carry it, so the runtime knows a record it already holds.
+ * Its geometry is not sent: the hit is in the view's projection, and the
+ * runtime plays the hit where the avatar stands.
+ */
+export function hitRecord (
+  dataSourceId: string,
+  layer: SnapshotLayer,
+  feature: SnapshotFeature,
+  mapTypes?: readonly SnapshotMapTypeHint[]
+): HostRecord {
+  const sourceId = layer.id || layer.title || FALLBACK_LAYER_SOURCE_ID
+  const hasRules = Boolean(rulesUrlForLayer(layer, mapTypes))
+  return { ...recordFields(dataSourceId, sourceId, layer, feature, hasRules), geometry: null }
+}
+
+/** The contract names Travel `standard`. */
+function contractMapType (mapType: string): SnapshotSource['mapType'] {
+  if (mapType === MapType.Heatmap) return 'heatmap'
+  if (mapType === MapType.Indoor) return 'indoor'
+  return 'standard'
 }
 
 /**
@@ -347,7 +415,9 @@ export async function snapshotFeaturesFromMapView (
   dataSourceId: string,
   mapTypes?: readonly SnapshotMapTypeHint[],
   viewExtent?: unknown,
-  indicator?: { longitude: number, latitude: number }
+  indicator?: { longitude: number, latitude: number },
+  /** Rule outputs for the paint copies. Absent: the copies stay unstamped. */
+  evaluate?: EvaluateRecords
 ): Promise<MapSnapshot> {
   const map = jimuMapView?.view?.map?.allLayers ? jimuMapView?.view?.map : jimuMapView?.map
   const layers = map?.allLayers
@@ -407,13 +477,19 @@ export async function snapshotFeaturesFromMapView (
   // Before rules. The augmenter appends levelName, and the Levels dropdown
   // reads levelOrdinal. Units only have a LEVEL_ID guid until this join.
   stampIndoorLevels(loaded, mapTypes)
-  // After the query. Applying earlier stamps copies the query then replaces.
-  await applyConfiguredRules(loaded, mapTypes)
   const view = {
     map: { allLayers: { forEach: (fn: (layer: SnapshotLayer) => void) => { loaded.forEach(fn) } } }
   }
+  // The records carry the service attributes. The runtime evaluates each
+  // source's rules file itself (rulesRef), so they must not be stamped first.
   const snapshot = snapshotFromMapView({ map: view.map }, dataSourceId, mapTypes)
-  ;(snapshot as MapSnapshot & { queriedLayers?: SnapshotLayer[] }).queriedLayers = loaded
+  // After the snapshot. The paint reads rule colors from these copies.
+  if (evaluate) {
+    await applyConfiguredRules(loaded, mapTypes, (rulesUrl, layer, attributes) =>
+      evaluate(rulesUrl, contractMapType(mapTypeForLayer(layer as SnapshotLayer, mapTypes)), attributes)
+    )
+  }
+  snapshot.queriedLayers = loaded
   return snapshot
 }
 
@@ -457,6 +533,49 @@ function fieldCatalog (fields: SnapshotLayer['fields']): SnapshotLayer['fields']
   if (typeof list.forEach === 'function') list.forEach(push)
   else Array.from(list).forEach(push)
   return catalog
+}
+
+/**
+ * Esri field types, in the JavaScript API's and the REST service's spelling,
+ * as contract field types. A 64-bit integer is `other`: layerloader's rule,
+ * which the website applies to the same service, offers no such statistic.
+ */
+const CONTRACT_FIELD_TYPES: Record<string, SourceField['type']> = {
+  double: 'number',
+  single: 'number',
+  integer: 'number',
+  'small-integer': 'number',
+  long: 'number',
+  string: 'string',
+  date: 'date',
+  'date-only': 'date',
+  'time-only': 'date',
+  'timestamp-offset': 'date',
+  esriFieldTypeDouble: 'number',
+  esriFieldTypeSingle: 'number',
+  esriFieldTypeInteger: 'number',
+  esriFieldTypeSmallInteger: 'number',
+  esriFieldTypeLong: 'number',
+  esriFieldTypeString: 'string',
+  esriFieldTypeDate: 'date',
+  esriFieldTypeDateOnly: 'date',
+  esriFieldTypeTimeOnly: 'date',
+  esriFieldTypeTimestampOffset: 'date'
+}
+
+/**
+ * The layer's field catalog as contract 1.3 source fields, in the layer's
+ * order. Object ids, global ids, guids, geometry, blobs, rasters and XML are
+ * `other`. Undefined when the layer publishes no fields.
+ */
+function contractFields (fields: SnapshotLayer['fields']): SourceField[] | undefined {
+  const catalog = fieldCatalog(fields)
+  if (!catalog) return undefined
+  return catalog.map((field) => ({
+    name: field.name as string,
+    alias: field.alias || (field.name as string),
+    type: CONTRACT_FIELD_TYPES[field.type || ''] || 'other'
+  }))
 }
 
 /** A service folder. Children are the sources. The folder title is the service name. */
@@ -559,20 +678,22 @@ async function queryLayerFeatures (
     // projection. A floor-filtered queryFeatures can return none while the
     // count is 239.
     copy.serviceFeatureCount = await countServiceFeatures(layer)
-    // A filtered heatmap small enough to be one map is paged whole. Stopping
-    // at the service's 50-row page leaves every other painted tract as Empty
-    // Space. A national count stays on the view page.
+    // A city heatmap is paged whole. Stopping at the service's first page
+    // leaves every other painted plot as Empty Space. A national count stays
+    // on the view, and that view is paged too: the first 200 rows are not
+    // the plots under the indicator.
     const filteredCount = copy.serviceFeatureCount || 0
     const pageHeatmap = !indoor && filteredCount > 0 && filteredCount <= HEATMAP_FEATURE_CAP
     if (pageHeatmap) {
       query.geometry = null
       query.spatialRelationship = undefined
     }
+    const pageInView = !indoor && !pageHeatmap && Boolean(viewExtent)
     const page = await queryFeaturePages(
       layer,
       query,
-      indoor || pageHeatmap,
-      pageHeatmap ? HEATMAP_FEATURE_CAP : undefined
+      indoor || pageHeatmap || pageInView,
+      pageHeatmap || pageInView ? HEATMAP_FEATURE_CAP : undefined
     )
     // The tract under the indicator must be in the snapshot or the step says Empty Space.
     const standing = await featuresAtIndicator(layer, indicator)
@@ -1094,16 +1215,33 @@ function featureRecord (
   layerId: string,
   layer: SnapshotLayer,
   feature: SnapshotFeature,
-  navigable: boolean
-): RecordSnapshot | null {
+  /** The source has a rules file, which the runtime evaluates on these attributes. */
+  hasRules: boolean
+): HostRecord | null {
   const geometry = serializeGeometry(layer.geometryType, feature.geometry)
   // A meter ring is not a plot. Audiom would treat it as longitude and the
   // indicator would never be inside it.
   if (!geometry || !geometryIsGeographic(geometry)) return null
+  return { ...recordFields(dataSourceId, layerId, layer, feature, hasRules), geometry }
+}
+
+/** A record's key and attributes, as the snapshot sends them. */
+function recordFields (
+  dataSourceId: string,
+  layerId: string,
+  layer: SnapshotLayer,
+  feature: SnapshotFeature,
+  hasRules: boolean
+): Omit<HostRecord, 'geometry'> {
   const attributes = feature.attributes || {}
   const objectId = layer.objectIdField ? attributes[layer.objectIdField] : attributes.OBJECTID ?? attributes.objectid
   const recordId = objectId != null ? String(objectId) : `${layerId}-${recordsFallbackId(feature)}`
-  const styled = styleAttributes(attributes)
+  const fieldTypes = new Map((contractFields(layer.fields) || []).map((field) => [field.name, field.type]))
+  // A rules file reads the service columns as the service wrote them, so a
+  // ruled record keeps every scalar column unconverted.
+  const styled: Record<string, StyleValue> = hasRules
+    ? { ...styleAttributes(attributes, fieldTypes), ...serviceAttributes(attributes) }
+    : styleAttributes(attributes, fieldTypes)
   // A rules file already named the plot, including level suffixes. Do not
   // replace that with the raw popup title. The type-column fallback below is
   // not a rules file.
@@ -1130,12 +1268,24 @@ function featureRecord (
   // this layer has no use type, so the step must not say "Levels: Level 1".
   if (layer.floorCatalog) styled.ruleType = 'level'
   return {
-    key: { dataSourceId, layerId, recordId },
-    sourceId: layerId,
-    attributes: styled,
-    geometry,
-    navigable
+    key: { mainDataSourceId: dataSourceId, backingLayerId: layerId, recordId },
+    attributes: styled
   }
+}
+
+/**
+ * Text, boolean and finite number columns as the service sent them. A parcel
+ * minstep or maxstep is not an Audiom step bound; styleAttributes renames it.
+ */
+function serviceAttributes (attributes: Record<string, unknown>): Record<string, StyleValue> {
+  const kept: Record<string, StyleValue> = {}
+  for (const [key, value] of Object.entries(attributes)) {
+    if (key === 'minstep' || key === 'maxstep') continue
+    if (value === null) kept[key] = null
+    else if (typeof value === 'string' || typeof value === 'boolean') kept[key] = value
+    else if (typeof value === 'number' && Number.isFinite(value)) kept[key] = value
+  }
+  return kept
 }
 
 let fallbackSerial = 0
@@ -1211,10 +1361,20 @@ const SOUND_KEYS = [
 const LEVEL_KEYS = ['levelName', 'passable']
 
 /**
- * Keep rule outputs Audiom already computed, plus the numeric columns a
- * heatmap quantizes. Do not invent colors or patterns.
+ * Keep rule outputs Audiom already computed, the numeric columns a heatmap
+ * quantizes, and the text columns that name and describe a region. Do not
+ * invent colors or patterns.
+ *
+ * A column the layer types as a number is sent as a number even when the
+ * service wrote it as text, so the heatmap can quantize it. A column the
+ * layer types as text keeps its text: a census GEOID is an identifier, and
+ * numbering it made it a statistic. A column the catalog does not type is
+ * numbered when its text is a number, as before the catalog was read.
  */
-function styleAttributes (attributes: Record<string, unknown>): Record<string, StyleValue> {
+function styleAttributes (
+  attributes: Record<string, unknown>,
+  fieldTypes: ReadonlyMap<string, SourceField['type']> = new Map()
+): Record<string, StyleValue> {
   const kept: Record<string, StyleValue> = {}
   putStyle(kept, 'name', typeof attributes.name === 'string' ? attributes.name : attributes.Name)
   putStyle(kept, 'Name', attributes.Name)
@@ -1223,19 +1383,23 @@ function styleAttributes (attributes: Record<string, unknown>): Record<string, S
   for (const key of LEVEL_KEYS) putStyle(kept, key, attributes[key])
   for (const [key, value] of Object.entries(attributes)) {
     if (kept[key] != null) continue
+    if (typeof value !== 'number' && typeof value !== 'string') continue
+    const type = fieldTypes.get(key)
     const numeric = typeof value === 'number'
       ? value
-      : typeof value === 'string' && value.trim()
+      : value.trim() && (type === undefined || type === 'number')
         ? Number(value)
         : Number.NaN
-    if (!Number.isFinite(numeric)) continue
     // A parcel column is not an Audiom step bound. Copying minstep or
     // maxstep hides the plot, and the step then says Empty Space.
     if (key === 'minstep' || key === 'maxstep') {
-      kept[`_${key}`] = numeric
+      if (Number.isFinite(numeric)) kept[`_${key}`] = numeric
       continue
     }
-    kept[key] = numeric
+    if (Number.isFinite(numeric)) kept[key] = numeric
+    // Other text is kept. Text in a number column has no value to quantize
+    // and is dropped.
+    else if (typeof value === 'string' && type !== 'number') kept[key] = value
   }
   return kept
 }
@@ -1246,23 +1410,30 @@ function putStyle (kept: Record<string, StyleValue>, name: string, value: unknow
   else if (typeof value === 'boolean') kept[name] = Boolean(value)
 }
 
+type Position = [number, number]
+
+/** The contract's positions are [longitude, latitude]. Esri can add z and m. */
+function position (value: number[]): Position {
+  return [value[0], value[1]]
+}
+
 function serializeGeometry (
   geometryType: string | undefined,
   geometry: SnapshotFeature['geometry']
-): RecordSnapshot['geometry'] {
+): RecordGeometry {
   if (!geometry) return null
   const point = pointCoordinates(geometry)
   if ((geometryType === 'point' || geometry.type === 'point') && point) {
-    return { type: GeometryFamily.Point, coordinates: point }
+    return { type: 'Point', coordinates: position(point) }
   }
   if ((geometryType === 'polyline' || geometry.paths) && geometry.paths?.length) {
-    const paths = geometry.paths.filter((path) => path.length > 1)
+    const paths = geometry.paths.filter((path) => path.length > 1).map((path) => path.map(position))
     if (!paths.length) return null
-    if (paths.length === 1) return { type: GeometryFamily.LineString, coordinates: paths[0] }
-    return { type: GeometryFamily.MultiLineString, coordinates: paths }
+    if (paths.length === 1) return { type: 'LineString', coordinates: paths[0] }
+    return { type: 'MultiLineString', coordinates: paths }
   }
   if ((geometryType === 'polygon' || geometry.rings) && geometry.rings?.length) {
-    const rings = geometry.rings.filter((ring) => ring.length > 2)
+    const rings = geometry.rings.filter((ring) => ring.length > 2).map((ring) => ring.map(position))
     if (!rings.length) return null
     return ringsToPolygon(rings)
   }
@@ -1276,9 +1447,9 @@ function serializeGeometry (
  * Outer rings are clockwise; holes are counter-clockwise and nest in the outer
  * ring that contains them. Audiom rewinds the result, so only topology matters.
  */
-function ringsToPolygon (rings: number[][][]): RecordSnapshot['geometry'] {
-  const outers: number[][][][] = []
-  const holes: number[][][] = []
+function ringsToPolygon (rings: Position[][]): RecordGeometry {
+  const outers: Position[][][] = []
+  const holes: Position[][] = []
   for (const ring of rings) {
     if (ringIsClockwise(ring)) outers.push([ring])
     else holes.push(ring)
@@ -1286,16 +1457,16 @@ function ringsToPolygon (rings: number[][][]): RecordSnapshot['geometry'] {
   if (!outers.length) {
     // No clockwise ring means the winding is non-standard. Keep every ring as
     // its own part so coverage is never dropped and no step says Empty Space.
-    if (rings.length === 1) return { type: GeometryFamily.Polygon, coordinates: [rings[0]] }
-    return { type: GeometryFamily.MultiPolygon, coordinates: rings.map((ring) => [ring]) }
+    if (rings.length === 1) return { type: 'Polygon', coordinates: [rings[0]] }
+    return { type: 'MultiPolygon', coordinates: rings.map((ring) => [ring]) }
   }
   for (const hole of holes) {
     const owner = outers.find((polygon) => pointInRing(hole[0], polygon[0]))
     if (owner) owner.push(hole)
     else outers.push([hole])
   }
-  if (outers.length === 1) return { type: GeometryFamily.Polygon, coordinates: outers[0] }
-  return { type: GeometryFamily.MultiPolygon, coordinates: outers }
+  if (outers.length === 1) return { type: 'Polygon', coordinates: outers[0] }
+  return { type: 'MultiPolygon', coordinates: outers }
 }
 
 /** Shoelace sign. Esri outer rings wind clockwise. */
@@ -1438,7 +1609,7 @@ async function projectLoadedFeatures (layers: SnapshotLayer[]): Promise<void> {
 }
 
 
-function geometryIsGeographic (geometry: NonNullable<RecordSnapshot['geometry']>): boolean {
+function geometryIsGeographic (geometry: NonNullable<RecordGeometry>): boolean {
   const nested = geometry.coordinates as unknown
   const positions: number[][] = []
   const walk = (value: unknown): void => {

@@ -1,9 +1,64 @@
-import { LayerDisposition } from '../../../../shared/audiom-runtime/src/types'
-import { snapshotFeaturesFromMapView, snapshotFromMapView } from '../../src/runtime/mapSnapshot'
+import { hitRecord, snapshotFeaturesFromMapView, snapshotFromMapView, snapshotRecords, type MapSnapshot } from '../../src/runtime/mapSnapshot'
 import { setMapModuleLoader } from '../../src/runtime/esriMapSurface'
-import { startBundledRuntime } from '../../src/runtime/bundledRuntime'
+import { webMercatorToLonLat } from '../../src/runtime/spatialReference'
+import * as fs from 'fs'
+import * as path from 'path'
+
+/** The Hawaii Census tract layer the browser tests serve, as its service publishes it. */
+const HAWAII = path.join(__dirname, '../../../../../../../e2e/fixtures/hawaii-census')
+function hawaiiFixture (name: string) {
+  return JSON.parse(fs.readFileSync(path.join(HAWAII, name), 'utf8'))
+}
+
+/** The tract layer with its first three tracts, projected to longitude and latitude as the query returns them. */
+function hawaiiTractLayer () {
+  const service = hawaiiFixture('tract-layer.json')
+  const page = hawaiiFixture('tract-query-first-3.json')
+  const features = page.features.map((feature: { attributes: Record<string, unknown>, geometry: { rings: number[][][] } }) => ({
+    attributes: feature.attributes,
+    geometry: {
+      rings: feature.geometry.rings.map((ring) => ring.map(([x, y]) => {
+        const point = webMercatorToLonLat(x, y)
+        return [point.longitude, point.latitude]
+      }))
+    }
+  }))
+  return {
+    id: 'tracts',
+    title: service.name,
+    type: 'feature',
+    visible: true,
+    geometryType: 'polygon',
+    objectIdField: service.objectIdField,
+    displayField: service.displayField,
+    fields: service.fields,
+    features
+  }
+}
+
+/** Every record across the snapshot's sources, with the source each came from. */
+function records (snapshot: MapSnapshot) {
+  return snapshotRecords(snapshot).map((record) => ({ ...record, sourceId: record.key.backingLayerId }))
+}
 
 describe('map snapshot', () => {
+  it('gives a hit-tested graphic the same record the snapshot carries for it', () => {
+    const feature = {
+      attributes: { OBJECTID: 7, NAME: 'Restroom', USE_TYPE: 'restroom', AREA: 12 },
+      geometry: { rings: [[[-117.2, 34.05], [-117.19, 34.05], [-117.19, 34.06], [-117.2, 34.05]]] }
+    }
+    const layer = { id: 'units', title: 'Units', type: 'feature', visible: true, geometryType: 'polygon', objectIdField: 'OBJECTID' }
+    const mapTypes = [{ id: 'units', title: 'Units', mapType: 'indoor', rulesFileUrl: 'https://audiom.net/rules/indoor.json' }]
+    const snapshot = snapshotFromMapView({
+      map: { allLayers: { forEach (fn) { fn({ ...layer, features: [feature] }) } } }
+    }, 'widget-1', mapTypes)
+    const [carried] = snapshotRecords(snapshot)
+    expect(carried.key).toEqual({ mainDataSourceId: 'widget-1', backingLayerId: 'units', recordId: '7' })
+    // The hit's geometry is in the view's projection and is not sent.
+    const projected = { ...feature, geometry: { rings: [[[-13046000, 4036000], [-13045900, 4036000], [-13045900, 4036100], [-13046000, 4036000]]] } }
+    expect(hitRecord('widget-1', layer, projected, mapTypes)).toEqual({ ...carried, geometry: null })
+  })
+
   it('describes the existing map without creating a page', () => {
     const snapshot = snapshotFromMapView({
       map: {
@@ -16,12 +71,13 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    expect(snapshot.sources.map((source) => source.displayName)).toEqual(['Rooms'])
+    expect(snapshot.sources.map((source) => source.name)).toEqual(['Rooms'])
     expect(snapshot.sources.map((source) => source.disposition)).toEqual([
-      LayerDisposition.Bound
+      'bound'
     ])
-    expect(snapshot.records).toHaveLength(0)
-    expect(snapshot.sources[0].mapType).toBe('travel')
+    expect(records(snapshot)).toHaveLength(0)
+    // The contract names Travel `standard`.
+    expect(snapshot.sources[0].mapType).toBe('standard')
   })
 
   it('marks a configured service as a heatmap', () => {
@@ -118,10 +174,12 @@ describe('map snapshot', () => {
       { id: 'sites', title: 'Sites', url: 'https://services.example/FeatureServer/4', enabled: false, mapType: 'indoor' }
     ])
 
-    expect(snapshot.sources.map((source) => source.displayName).sort()).toEqual(['Levels', 'Sites', 'Units'])
-    expect(snapshot.sources.find((source) => source.displayName === 'Levels')?.disposition).toBe(LayerDisposition.Bound)
-    expect(snapshot.sources.find((source) => source.displayName === 'Units')?.disposition).toBe(LayerDisposition.Bound)
-    expect(snapshot.sources.find((source) => source.displayName === 'Sites')?.disposition).toBe(LayerDisposition.VisualOnly)
+    expect(snapshot.sources.map((source) => source.name).sort()).toEqual(['Levels', 'Sites', 'Units'])
+    expect(snapshot.sources.find((source) => source.name === 'Levels')?.disposition).toBe('bound')
+    expect(snapshot.sources.find((source) => source.name === 'Units')?.disposition).toBe('bound')
+    // A configuration with its eye off stays in the legend; the runtime is told it is unavailable.
+    expect(snapshot.sources.find((source) => source.name === 'Sites')?.disposition).toBe('bound')
+    expect(snapshot.unavailable).toEqual(['sites'])
     expect(units.visible).toBe(true)
   })
 
@@ -148,9 +206,11 @@ describe('map snapshot', () => {
       { id: 'sites', title: 'Sites', enabled: false, mapType: 'indoor' }
     ])
 
-    expect(snapshot.sources[0].disposition).toBe(LayerDisposition.VisualOnly)
+    expect(snapshot.sources[0].disposition).toBe('bound')
     expect(snapshot.sources[0].recordCount).toBe(1)
-    expect(snapshot.records[0].navigable).toBe(false)
+    expect(records(snapshot)).toHaveLength(1)
+    // Not navigable: sent as available false in setEffectiveState.
+    expect(snapshot.unavailable).toEqual(['sites'])
   })
 
   it('queries an enabled indoor layer that is hidden until it loads', async () => {
@@ -197,9 +257,9 @@ describe('map snapshot', () => {
       { id: 'units', title: 'Units', enabled: true, mapType: 'indoor' }
     ])
 
-    expect(snapshot.sources.map((source) => source.displayName)).toEqual(['Units'])
-    expect(snapshot.sources[0].disposition).toBe(LayerDisposition.Bound)
-    expect(snapshot.records.map((record) => record.attributes.name)).toEqual(['Lobby'])
+    expect(snapshot.sources.map((source) => source.name)).toEqual(['Units'])
+    expect(snapshot.sources[0].disposition).toBe('bound')
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['Lobby'])
     expect(units.visible).toBe(true)
   })
 
@@ -233,12 +293,12 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    expect(snapshot.records).toHaveLength(1)
-    expect(snapshot.records[0].navigable).toBe(true)
-    expect(snapshot.records[0].key.recordId).toBe('7')
-    expect(snapshot.records[0].geometry?.type).toBe('Polygon')
-    expect(snapshot.records[0].attributes['fill-pattern']).toBe('grid-pattern')
-    expect(snapshot.sources.find((source) => source.sourceId === 'closed')?.disposition).toBe(LayerDisposition.VisualOnly)
+    expect(records(snapshot)).toHaveLength(1)
+    expect(snapshot.unavailable).toEqual([])
+    expect(records(snapshot)[0].key.recordId).toBe('7')
+    expect(records(snapshot)[0].geometry?.type).toBe('Polygon')
+    expect(records(snapshot)[0].attributes['fill-pattern']).toBe('grid-pattern')
+    expect(snapshot.sources.find((source) => source.id === 'closed')?.disposition).toBe('visualOnly')
   })
 
   it('lists a visible feature that has no Audiom rule colors', () => {
@@ -263,11 +323,11 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    expect(snapshot.sources[0].disposition).toBe(LayerDisposition.Bound)
-    expect(snapshot.records).toHaveLength(1)
-    expect(snapshot.records[0].navigable).toBe(true)
-    expect(snapshot.records[0].attributes.name).toBe('Library')
-    expect(snapshot.records[0].attributes.fill).toBeUndefined()
+    expect(snapshot.sources[0].disposition).toBe('bound')
+    expect(records(snapshot)).toHaveLength(1)
+    expect(snapshot.unavailable).toEqual([])
+    expect(records(snapshot)[0].attributes.name).toBe('Library')
+    expect(records(snapshot)[0].attributes.fill).toBeUndefined()
   })
 
   it('keeps the category Audiom uses to find a step sound', () => {
@@ -297,10 +357,10 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    expect(snapshot.records[0].attributes.name).toBe('Boston Common')
-    expect(snapshot.records[0].attributes.ruleType).toBe('park')
-    expect(snapshot.records[0].attributes.ruleName).toBe('Park')
-    expect(snapshot.records[0].attributes.soundPriority).toBe(2)
+    expect(records(snapshot)[0].attributes.name).toBe('Boston Common')
+    expect(records(snapshot)[0].attributes.ruleType).toBe('park')
+    expect(records(snapshot)[0].attributes.ruleName).toBe('Park')
+    expect(records(snapshot)[0].attributes.soundPriority).toBe(2)
   })
 
   it('uses a plain layer type column when Audiom has no category', () => {
@@ -325,8 +385,8 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    expect(snapshot.records[0].attributes.name).toBe('Boston Common')
-    expect(snapshot.records[0].attributes.ruleType).toBe('park')
+    expect(records(snapshot)[0].attributes.name).toBe('Boston Common')
+    expect(records(snapshot)[0].attributes.ruleType).toBe('park')
   })
 
   it('stores the tooltip title when the name is not in a column called name', () => {
@@ -352,8 +412,8 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    expect(snapshot.records).toHaveLength(1)
-    expect(snapshot.records[0].attributes.name).toBe('CITY OF MANASSAS PARK')
+    expect(records(snapshot)).toHaveLength(1)
+    expect(records(snapshot)[0].attributes.name).toBe('CITY OF MANASSAS PARK')
   })
 
   it('does not speak the floor catalog as Levels: Level 1', () => {
@@ -379,9 +439,9 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    expect(snapshot.records[0].attributes.name).toBe('Level 1')
-    expect(snapshot.records[0].attributes.ruleType).toBe('level')
-    expect(snapshot.records[0].attributes.name).not.toContain('Levels:')
+    expect(records(snapshot)[0].attributes.name).toBe('Level 1')
+    expect(records(snapshot)[0].attributes.ruleType).toBe('level')
+    expect(records(snapshot)[0].attributes.name).not.toContain('Levels:')
   })
 
   it('waits for a layer to load before querying its features', async () => {
@@ -445,7 +505,7 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    expect(snapshot.records.map((record) => record.attributes.name).sort()).toEqual(['Cafe', 'Library'])
+    expect(records(snapshot).map((record) => record.attributes.name).sort()).toEqual(['Cafe', 'Library'])
   })
 
   it('reads Esri layer fields from the prototype and queries sublayers', async () => {
@@ -508,7 +568,7 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    expect(snapshot.records.map((record) => record.attributes.name).sort()).toEqual(['Lot 8', 'Museum'])
+    expect(records(snapshot).map((record) => record.attributes.name).sort()).toEqual(['Lot 8', 'Museum'])
   })
 
   it('lists the map layers and omits the avatar graphics layer', async () => {
@@ -546,7 +606,7 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    expect(snapshot.sources.map((source) => source.displayName)).toEqual(['Places'])
+    expect(snapshot.sources.map((source) => source.name)).toEqual(['Places'])
     expect(snapshot.sources[0].disposition).toBe('bound')
   })
 
@@ -587,8 +647,8 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    expect(snapshot.sources.map((source) => source.displayName)).toEqual(['Parcels'])
-    expect(snapshot.records.map((record) => record.attributes.name)).toEqual(['Lot 2'])
+    expect(snapshot.sources.map((source) => source.name)).toEqual(['Parcels'])
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['Lot 2'])
   })
 
   it('projects the layer spatial reference to longitude and latitude', async () => {
@@ -636,7 +696,7 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    const coordinates = snapshot.records[0].geometry?.coordinates as number[][][]
+    const coordinates = records(snapshot)[0].geometry?.coordinates as number[][][]
     expect(coordinates[0][0]).toEqual([-77.449, 38.769])
     setMapModuleLoader(null)
   })
@@ -678,7 +738,7 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    const coordinates = snapshot.records[0].geometry?.coordinates as number[][][]
+    const coordinates = records(snapshot)[0].geometry?.coordinates as number[][][]
     expect(coordinates[0][0][0]).toBeCloseTo(-77.345, 2)
     expect(coordinates[0][0][1]).toBeCloseTo(38.708, 2)
     setMapModuleLoader(null)
@@ -714,7 +774,7 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    expect(snapshot.records.map((record) => record.attributes.name)).toEqual(['Parcel 9'])
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['Parcel 9'])
   })
 
   it('includes the tract under the indicator when it is not in the view page', async () => {
@@ -753,7 +813,7 @@ describe('map snapshot', () => {
       }
     }, 'map-1', undefined, undefined, { longitude: -77.47, latitude: 38.75 })
 
-    expect(snapshot.records.map((record) => record.attributes.name)).toEqual(['Parcel 1', 'Parcel 9'])
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['Parcel 1', 'Parcel 9'])
   })
 
   it('keeps every part of a multipart polygon so each piece can be entered', async () => {
@@ -788,7 +848,7 @@ describe('map snapshot', () => {
       }
     }, 'map-1')
 
-    const geometry = snapshot.records[0].geometry
+    const geometry = records(snapshot)[0].geometry
     expect(geometry?.type).toBe('MultiPolygon')
     expect((geometry?.coordinates as number[][][][]).length).toBe(2)
   })
@@ -869,8 +929,8 @@ describe('map snapshot', () => {
     }, 'map-1')
 
     expect(loaded).toBe(false)
-    expect(snapshot.sources.map((source) => source.displayName)).toEqual(['Places'])
-    expect(snapshot.records.map((record) => record.attributes.name)).toEqual(['Library'])
+    expect(snapshot.sources.map((source) => source.name)).toEqual(['Places'])
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['Library'])
   })
 
   it('skips a layer whose load never resolves without failing the snapshot', async () => {
@@ -915,8 +975,8 @@ describe('map snapshot', () => {
       await jest.advanceTimersByTimeAsync(8000)
       const snapshot = await pending
 
-      expect(snapshot.sources.map((source) => source.displayName).sort()).toEqual(['Places'])
-      expect(snapshot.records.map((record) => record.attributes.name)).toEqual(['Library'])
+      expect(snapshot.sources.map((source) => source.name).sort()).toEqual(['Places'])
+      expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['Library'])
       expect(warn).toHaveBeenCalledWith('Audiom skipped a layer that did not finish loading', 'World_Hillshade')
       expect(error).not.toHaveBeenCalledWith('Audiom could not load layer', 'World_Hillshade', expect.anything())
     } finally {
@@ -969,7 +1029,7 @@ describe('map snapshot', () => {
     }, 'map-1')
 
     expect(queried).toBe(false)
-    expect(snapshot.records.map((record) => record.attributes.name)).toEqual(['Library'])
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['Library'])
   })
 
   it('joins indoor LEVEL_ID to the Levels layer and pages past the first room', async () => {
@@ -1036,8 +1096,8 @@ describe('map snapshot', () => {
     }, 'map-1')
 
     expect(unitStarts).toEqual([0, 1])
-    const restroom = snapshot.records.find((record) => record.attributes.name === 'Restroom')
-    const office = snapshot.records.find((record) => record.attributes.name === 'Office 201')
+    const restroom = records(snapshot).find((record) => record.attributes.name === 'Restroom')
+    const office = records(snapshot).find((record) => record.attributes.name === 'Office 201')
     expect(restroom?.attributes.levelOrdinal).toBe(0)
     expect(restroom?.attributes.levelName).toBe('Level 1')
     expect(office?.attributes.levelName).toBe('Level 1')
@@ -1109,7 +1169,7 @@ describe('map snapshot', () => {
       { id: 'units', title: 'Units', enabled: true, mapType: 'indoor' }
     ])
 
-    expect([...new Set(snapshot.records.map((record) => record.attributes.levelOrdinal))].sort()).toEqual([0, 1, 2])
+    expect([...new Set(records(snapshot).map((record) => record.attributes.levelOrdinal))].sort()).toEqual([0, 1, 2])
   })
 
   it('stamps floors when the floor clause was already cleared', async () => {
@@ -1174,9 +1234,9 @@ describe('map snapshot', () => {
       { id: 'units', title: 'Units', enabled: true, mapType: 'indoor' }
     ])
 
-    const levelRows = snapshot.records.filter((record) => record.sourceId === 'levels')
+    const levelRows = records(snapshot).filter((record) => record.sourceId === 'levels')
     expect(levelRows.map((record) => record.attributes.levelOrdinal).sort()).toEqual([0, 1])
-    expect(snapshot.records.find((record) => record.attributes.name === 'Room 0-0')?.attributes.levelName).toBe('Level 1')
+    expect(records(snapshot).find((record) => record.attributes.name === 'Room 0-0')?.attributes.levelName).toBe('Level 1')
   })
 
   it('counts every unit when the floor clause matches nothing and rings are meters', async () => {
@@ -1218,9 +1278,9 @@ describe('map snapshot', () => {
       }, 'map-1', [
         { id: 'units', title: 'Units', enabled: true, mapType: 'indoor' }
       ])
-      expect(snapshot.sources.find((source) => source.sourceId === 'units')?.recordCount).toBe(239)
-      expect(snapshot.records).toHaveLength(1)
-      const office = snapshot.records[0]
+      expect(snapshot.sources.find((source) => source.id === 'units')?.recordCount).toBe(239)
+      expect(records(snapshot)).toHaveLength(1)
+      const office = records(snapshot)[0]
       expect(office.attributes.name).toBe('Office')
       expect(Math.abs((office.geometry?.coordinates as number[][][])[0][0][0] + 117)).toBeLessThan(1)
     } finally {
@@ -1266,7 +1326,7 @@ describe('map snapshot', () => {
     ])
     expect(tracts.definitionExpression).toBe(where)
     expect(counted).toEqual([where])
-    expect(snapshot.records[0]?.attributes.name).toBe('Tract 1')
+    expect(records(snapshot)[0]?.attributes.name).toBe('Tract 1')
   })
 
   it('pages a filtered heatmap past the service page so later tracts are not empty', async () => {
@@ -1316,7 +1376,108 @@ describe('map snapshot', () => {
       { id: 'tracts', title: 'Tract', enabled: true, mapType: 'heatmap' }
     ])
     expect(starts).toEqual([0, 1])
-    expect(snapshot.records.map((record) => record.attributes.name)).toEqual(['Tract 1', 'Tract 2'])
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['Tract 1', 'Tract 2'])
+  })
+
+  it('pages a city parcel heatmap whole so a later plot is not Empty Space', async () => {
+    const starts: Array<number | undefined> = []
+    let geometry: unknown = 'unset'
+    const ring = [[[-77.45, 38.77], [-77.44, 38.77], [-77.44, 38.78], [-77.45, 38.77]]]
+    const parcels = {
+      id: 'impervious',
+      title: 'percentImpervious_allMP_compare_naip',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'owners_name_1',
+      fields: [{ name: 'OBJECTID' }, { name: 'owners_name_1' }],
+      createQuery () { return {} },
+      queryFeatureCount () { return Promise.resolve(5031) },
+      queryFeatures (query: { start?: number, geometry?: unknown, outStatistics?: unknown }) {
+        if (query.outStatistics) return Promise.resolve({ features: [] })
+        starts.push(query.start)
+        geometry = query.geometry
+        if (!query.start) {
+          return Promise.resolve({
+            exceededTransferLimit: true,
+            features: [{
+              attributes: { OBJECTID: 1, owners_name_1: 'FIRST OWNER' },
+              geometry: { rings: ring }
+            }]
+          })
+        }
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 4000, owners_name_1: 'CITY OF MANASSAS PARK' },
+            geometry: { rings: ring }
+          }]
+        })
+      }
+    }
+    const snapshot = await snapshotFeaturesFromMapView({
+      view: { extent: { xmin: -77.48, ymin: 38.74, xmax: -77.42, ymax: 38.8 } },
+      map: { allLayers: { forEach (fn) { fn(parcels) } } }
+    }, 'map-1', [
+      { id: 'impervious', title: 'percentImpervious_allMP_compare_naip', enabled: true, mapType: 'heatmap' }
+    ])
+
+    expect(geometry).toBeNull()
+    expect(starts).toEqual([0, 1])
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual([
+      'FIRST OWNER',
+      'CITY OF MANASSAS PARK'
+    ])
+  })
+
+  it('pages every plot in the view when the heatmap is larger than one city', async () => {
+    const extent = { xmin: -77.48, ymin: 38.74, xmax: -77.42, ymax: 38.8 }
+    const starts: Array<number | undefined> = []
+    const ring = [[[-77.45, 38.77], [-77.44, 38.77], [-77.44, 38.78], [-77.45, 38.77]]]
+    const parcels = {
+      id: 'parcels',
+      title: 'Parcels',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'owners_name_1',
+      fields: [{ name: 'OBJECTID' }, { name: 'owners_name_1' }],
+      createQuery () { return {} },
+      queryFeatureCount () { return Promise.resolve(100000) },
+      queryFeatures (query: { start?: number, geometry?: unknown, outStatistics?: unknown }) {
+        if (query.outStatistics) return Promise.resolve({ features: [] })
+        expect(query.geometry).toBe(extent)
+        starts.push(query.start)
+        if (!query.start) {
+          return Promise.resolve({
+            exceededTransferLimit: true,
+            features: [{
+              attributes: { OBJECTID: 1, owners_name_1: 'FIRST OWNER' },
+              geometry: { rings: ring }
+            }]
+          })
+        }
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 201, owners_name_1: 'ON SCREEN' },
+            geometry: { rings: ring }
+          }]
+        })
+      }
+    }
+    const snapshot = await snapshotFeaturesFromMapView({
+      view: { extent },
+      map: { allLayers: { forEach (fn) { fn(parcels) } } }
+    }, 'map-1', [
+      { id: 'parcels', title: 'Parcels', enabled: true, mapType: 'heatmap' }
+    ])
+
+    expect(starts).toEqual([0, 1])
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual([
+      'FIRST OWNER',
+      'ON SCREEN'
+    ])
   })
 
   it('keeps the Hawaii filter when the source omits Map Type and defaults to indoor', async () => {
@@ -1374,14 +1535,175 @@ describe('map snapshot', () => {
     expect(county.definitionExpression).toBe(where)
   })
 
-  it('starts the bundled runtime against that snapshot', async () => {
-    const statuses: string[] = []
-    const handle = startBundledRuntime('widget-1', {
-      map: { allLayers: { forEach (fn) { fn({ id: 'rooms', title: 'Rooms', type: 'feature' }) } } }
-    }, (status) => statuses.push(status))
+  it('writes the runtime contract snapshot: keys, rules reference and two-number positions', () => {
+    const snapshot = snapshotFromMapView({
+      map: {
+        allLayers: {
+          forEach (fn) {
+            fn({
+              id: 'units',
+              title: 'Units',
+              type: 'feature',
+              visible: true,
+              geometryType: 'polygon',
+              features: [{
+                attributes: { OBJECTID: 4, NAME: '201A', USE_TYPE: 'Office', ZIP: '02134', minstep: 3 },
+                geometry: { rings: [[[-117.2, 34.05, 12], [-117.19, 34.05, 12], [-117.19, 34.06, 12], [-117.2, 34.05, 12]]] }
+              }]
+            })
+          }
+        }
+      }
+    }, 'map-1', [
+      { id: 'units', title: 'Units', mapType: 'indoor', rulesFileUrl: 'https://audiom.net/rules/esri-indoor.json' }
+    ])
 
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(handle.runtime.snapshot?.sources[0].displayName).toBe('Rooms')
-    await handle.runtime.dispose()
+    // displayField is contract 1.3; the runtime host drops it for an older runtime.
+    expect(Object.keys(snapshot.sources[0]).sort()).toEqual([
+      'displayField', 'disposition', 'geometryFamily', 'id', 'mapType', 'name', 'recordCount', 'records', 'rulesRef', 'status'
+    ])
+    expect(snapshot.sources[0]).toEqual(expect.objectContaining({
+      id: 'units',
+      geometryFamily: 'polygon',
+      mapType: 'indoor',
+      rulesRef: { type: 'url', url: 'https://audiom.net/rules/esri-indoor.json' },
+      status: { type: 'complete' }
+    }))
+    const [record] = snapshotRecords(snapshot)
+    expect(record.key).toEqual({ mainDataSourceId: 'map-1', backingLayerId: 'units', recordId: '4' })
+    expect(record.geometry?.coordinates).toEqual([[[-117.2, 34.05], [-117.19, 34.05], [-117.19, 34.06], [-117.2, 34.05]]])
+    // The runtime evaluates the rules file on the service's own columns.
+    expect(record.attributes.USE_TYPE).toBe('Office')
+    expect(record.attributes.ZIP).toBe('02134')
+    expect(record.attributes.minstep).toBeUndefined()
+    expect(record.attributes._minstep).toBe(3)
+  })
+
+  it('stamps rule outputs on the paint copies, not on the records the runtime evaluates', async () => {
+    const asked: Array<{ url: string, mapType: string, rows: number }> = []
+    const snapshot = await snapshotFeaturesFromMapView({
+      map: {
+        allLayers: {
+          forEach (fn) {
+            fn({
+              id: 'units',
+              title: 'Units',
+              type: 'feature',
+              visible: true,
+              geometryType: 'polygon',
+              createQuery () { return {} },
+              queryFeatures () {
+                return Promise.resolve({
+                  features: [{
+                    attributes: { OBJECTID: 1, NAME: '201A', USE_TYPE: 'Office' },
+                    geometry: { rings: [[[-117.2, 34.05], [-117.19, 34.05], [-117.19, 34.06], [-117.2, 34.05]]] }
+                  }]
+                })
+              }
+            })
+          }
+        }
+      }
+    }, 'map-1', [
+      { id: 'units', title: 'Units', enabled: true, mapType: 'indoor', rulesFileUrl: 'https://audiom.net/rules/esri-indoor.json' }
+    ], undefined, undefined, async (url, mapType, attributes) => {
+      asked.push({ url, mapType, rows: attributes.length })
+      return attributes.map(() => ({ fill: '#e7ecef', ruleType: 'office' }))
+    })
+
+    expect(asked).toEqual([{ url: 'https://audiom.net/rules/esri-indoor.json', mapType: 'indoor', rows: 1 }])
+    expect(records(snapshot)[0].attributes.fill).toBeUndefined()
+    const painted = snapshot.queriedLayers?.[0].features?.[0].attributes
+    expect(painted?.fill).toBe('#e7ecef')
+    expect(snapshot.queriedLayers?.[0].rulesRef).toBe('https://audiom.net/rules/esri-indoor.json')
+  })
+
+  it('carries the Hawaii tract layer\'s own field catalog, typed for the contract, and its display field', () => {
+    const tracts = hawaiiTractLayer()
+    const snapshot = snapshotFromMapView({
+      map: { allLayers: { forEach (fn) { fn(tracts) } } }
+    }, 'widget-1', [{ id: 'tracts', title: 'Tracts', enabled: true, mapType: 'heatmap' }])
+    const [source] = snapshot.sources
+    expect(source.displayField).toBe('NAME')
+    expect(source.fields?.slice(0, 8)).toEqual([
+      { name: 'OBJECTID', alias: 'Object ID', type: 'other' },
+      { name: 'GEOID', alias: 'Geographic Identifier - FIPS Code', type: 'string' },
+      { name: 'ALAND', alias: 'Area of Land (Square Meters)', type: 'number' },
+      { name: 'AWATER', alias: 'Area of Water (Square Meters)', type: 'number' },
+      { name: 'NAME', alias: 'Name', type: 'string' },
+      { name: 'State', alias: 'State', type: 'string' },
+      { name: 'County', alias: 'County', type: 'string' },
+      { name: 'B03002_001E', alias: 'Total Population', type: 'number' }
+    ])
+    // Every service field is sent, in the layer's order.
+    expect(source.fields?.map((field) => field.name)).toEqual(tracts.fields.map((field: { name: string }) => field.name))
+  })
+
+  it('types the JavaScript API field names and falls back to the name for a missing alias', () => {
+    const fields = [
+      { name: 'FID', type: 'oid' }, { name: 'a', type: 'double' }, { name: 'b', type: 'single' },
+      { name: 'c', type: 'integer' }, { name: 'd', type: 'small-integer' }, { name: 'e', type: 'big-integer' },
+      { name: 'f', type: 'long' }, { name: 'g', type: 'string' }, { name: 'h', type: 'date' },
+      { name: 'i', type: 'date-only' }, { name: 'j', type: 'time-only' }, { name: 'k', type: 'timestamp-offset' },
+      { name: 'l', type: 'global-id' }, { name: 'm', type: 'guid' }, { name: 'n', type: 'geometry' },
+      { name: 'o', type: 'blob' }, { name: 'p', type: 'raster' }, { name: 'q', type: 'xml' },
+      { name: 'r', alias: 'Area', type: 'esriFieldTypeSmallInteger' }, { name: 's', type: 'esriFieldTypeDate' }
+    ]
+    const snapshot = snapshotFromMapView({
+      map: { allLayers: { forEach (fn) { fn({ id: 'plain', title: 'Plain', type: 'feature', visible: true, geometryType: 'polygon', fields }) } } }
+    }, 'widget-1')
+    const [source] = snapshot.sources
+    // A 64-bit integer is not a statistic: layerloader's rule, which the
+    // website applies to the same service, does not offer it.
+    expect(source.fields?.map((field) => field.type)).toEqual([
+      'other', 'number', 'number', 'number', 'number', 'other', 'number', 'string', 'date',
+      'date', 'date', 'date', 'other', 'other', 'other', 'other', 'other', 'other', 'number', 'date'
+    ])
+    expect(source.fields?.[0]).toEqual({ name: 'FID', alias: 'FID', type: 'other' })
+    expect(source.fields?.[18]).toEqual({ name: 'r', alias: 'Area', type: 'number' })
+    // A layer without a display field says so.
+    expect(source.displayField).toBeNull()
+  })
+
+  it('keeps a tract\'s text columns as text and its numbers as numbers when the source has no rules file', () => {
+    const tracts = hawaiiTractLayer()
+    const snapshot = snapshotFromMapView({
+      map: { allLayers: { forEach (fn) { fn(tracts) } } }
+    }, 'widget-1', [{ id: 'tracts', title: 'Tracts', enabled: true, mapType: 'heatmap' }])
+    const [first] = snapshotRecords(snapshot)
+    expect(first.attributes).toEqual(expect.objectContaining({
+      NAME: 'Census Tract 201',
+      State: 'Hawaii',
+      County: 'Hawaii County',
+      GEOID: '15001020100',
+      ALAND: 251395863,
+      B03002_001E: 4752
+    }))
+  })
+
+  it('numbers a numeric field the service sent as text, and leaves a text field holding digits as text', () => {
+    const snapshot = snapshotFromMapView({
+      map: {
+        allLayers: {
+          forEach (fn) {
+            fn({
+              id: 'tracts',
+              title: 'Tracts',
+              type: 'feature',
+              visible: true,
+              geometryType: 'polygon',
+              fields: [{ name: 'GEOID', type: 'string' }, { name: 'ALAND', type: 'double' }],
+              features: [{
+                attributes: { OBJECTID: 1, GEOID: '15001020100', ALAND: '251395863' },
+                geometry: { rings: [[[-155.2, 19.7], [-155.1, 19.7], [-155.1, 19.8], [-155.2, 19.7]]] }
+              }]
+            })
+          }
+        }
+      }
+    }, 'widget-1')
+    const [record] = snapshotRecords(snapshot)
+    expect(record.attributes.GEOID).toBe('15001020100')
+    expect(record.attributes.ALAND).toBe(251395863)
   })
 })
