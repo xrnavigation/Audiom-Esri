@@ -543,6 +543,25 @@ test('a heatmap map offers the census statistics, not the tract geometry columns
   }
 })
 
+test('a heatmap legend opens the data table of its tracts', async ({ browser }) => {
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })
+  const page = await context.newPage()
+  try {
+    await page.goto(heatmapUrl, { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('status').filter({ hasText: /\. ready$/ })).toHaveCount(1)
+    const versionAlert = page.getByRole('alert').filter({ hasText: 'higher version' })
+    if (await versionAlert.count()) await versionAlert.getByRole('button', { name: 'Close' }).click()
+    await openLegendSection(page, 'legend')
+    await page.getByRole('button', { name: 'Open data table' }).click()
+    const table = page.getByRole('dialog', { name: 'Data Overview' })
+    await expect(table).toBeVisible()
+    // The grid renders only the rows in view, so any tract row shows the table holds the tracts.
+    await expect(table.getByRole('row').filter({ hasText: /^Census Tract / })).not.toHaveCount(0)
+  } finally {
+    await context.close()
+  }
+})
+
 test('a heatmap starts with patterns and colours, and its legend turns patterns off and on', async ({ browser }) => {
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 800 } })
   const page = await context.newPage()
