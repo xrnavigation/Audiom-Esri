@@ -1,0 +1,1 @@
+System.register([],function(e){return{execute:function(){e({zoomIn:"Vergr\xf6\xdfern",zoomOut:"Verkleinern",resetBearing:"Ausrichtung nach Norden zur\xfccksetzen",enterFullscreen:"Vollbild aktivieren",exitFullscreen:"Vollbild verlassen",recenterMap:"Karte auf Avatar zentrieren"})}}});

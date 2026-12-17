@@ -1,0 +1,1 @@
+System.register([],function(e){return{execute:function(){e({zoomIn:"Aproximar",zoomOut:"Afastar",resetBearing:"Redefinir orienta\xe7\xe3o para o norte",enterFullscreen:"Entrar em tela cheia",exitFullscreen:"Sair da tela cheia",recenterMap:"Recentralizar mapa no avatar"})}}});
