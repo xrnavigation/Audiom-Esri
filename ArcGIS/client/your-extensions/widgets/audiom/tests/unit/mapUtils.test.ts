@@ -2,6 +2,7 @@ import {
   combineFilterExpressions,
   combineTimeFilters,
   getSourcesFromConfig,
+  getMapImageryLayers,
   audiomConfigToEmbedConfig,
   experienceUrlFromAppId,
   isAudiomConfigValid,
@@ -9,8 +10,10 @@ import {
   floorFieldsFromLayers,
   mapConfigFromView
 } from '../../src/utils/mapUtils'
+import { makeFakeJimuMapView, makeFakeLayer } from '../helpers/fakeJimuMapView'
 import { FilterType } from '../../src/setting/enums'
 import { MapType } from '../../../../shared/audiom-client/AudiomSource'
+import { VisualBaseLayerType } from '../../../../shared/audiom-client/AudiomEmbedConfig'
 import { toMutableConfig } from '../../src/setting/configs'
 import { makeConfig, makeImmutableConfig, makeSource, makeFilter } from '../helpers/configFactories'
 
@@ -254,6 +257,21 @@ describe('audiomConfigToEmbedConfig', () => {
     expect(params.visualbaselayerposition0).not.toContain('[object Object]')
   })
 
+  it('omits hidden visual base layers after resolve', async () => {
+    const cfg = makeConfig({
+      visualBaseLayers: [
+        { url: 'https://x/shown.png', visible: true },
+        { url: 'https://x/hidden.png', visible: false }
+      ]
+    })
+    const embed = audiomConfigToEmbedConfig(cfg, undefined)
+    await embed.resolveVisualBaseLayers()
+    const params = embed.toQueryParams()
+    expect(params.visualbaselayer0).toBe('https://x/shown.png')
+    expect(params.visualbaselayer1).toBeUndefined()
+    expect(JSON.stringify(params)).not.toContain('hidden.png')
+  })
+
   it('serializes Immutable visualBaseLayer positions as JSON after a deep copy', () => {
     const cfg = toMutableConfig(makeImmutableConfig({
       visualBaseLayers: [{
@@ -265,6 +283,20 @@ describe('audiomConfigToEmbedConfig', () => {
     const params = embed.toQueryParams()
     expect(params.visualbaselayerposition0).toBe('[[-92.9,47.1],[-86.6,47.1],[-86.6,42.4],[-92.9,42.4]]')
     expect(params.visualbaselayerposition0).not.toBe('[object Object]')
+  })
+
+  it('passes image-server rendering params through for a live export', () => {
+    const cfg = makeConfig({
+      visualBaseLayers: [{
+        url: 'https://example.com/World/ImageServer',
+        type: VisualBaseLayerType.ImageServer,
+        exportParams: { interpolation: 'RSP_NearestNeighbor' }
+      }]
+    })
+    const params = audiomConfigToEmbedConfig(cfg, undefined).toQueryParams()
+    expect(params.visualbaselayer0).toBe('https://example.com/World/ImageServer')
+    expect(params.visualbaselayertype0).toBe('imageServer')
+    expect(params.visualbaselayerparams0).toBe('{"interpolation":"RSP_NearestNeighbor"}')
   })
 
   it('omits visualBaseLayers when empty', () => {
@@ -293,6 +325,52 @@ describe('audiomConfigToEmbedConfig', () => {
   it('omits experience when the URL is empty', () => {
     const embed = audiomConfigToEmbedConfig(makeConfig(), undefined, '')
     expect(embed.toQueryParams().experience).toBeUndefined()
+  })
+})
+
+describe('getMapImageryLayers', () => {
+  it('returns imagery service urls and skips layers without one', () => {
+    const map = makeFakeJimuMapView({
+      baseLayers: [
+        makeFakeLayer({ type: 'imagery', title: 'World Imagery', url: ' https://example.com/World/ImageServer ' })
+      ],
+      layers: [
+        makeFakeLayer({ type: 'imagery', title: '  ', url: 'https://example.com/NamedById/ImageServer' }),
+        makeFakeLayer({ type: 'imagery', title: 'Missing URL' }),
+        makeFakeLayer({ type: 'tile', title: 'Streets', url: 'https://example.com/Streets' }),
+        makeFakeLayer({
+          type: 'imagery-tile',
+          title: 'Cached NAIP',
+          url: 'https://example.com/Cached/ImageServer',
+          renderingRule: { toJSON: () => ({ rasterFunction: 'Stretch' }) },
+          interpolation: 'nearest'
+        })
+      ]
+    }).view.map as unknown as __esri.Map
+    ;(map.allLayers.toArray()[1] as { id?: string }).id = 'ndvi-id'
+
+    expect(getMapImageryLayers(map)).toEqual([
+      {
+        url: 'https://example.com/World/ImageServer',
+        name: 'World Imagery',
+        visible: true
+      },
+      {
+        url: 'https://example.com/NamedById/ImageServer',
+        name: 'ndvi-id',
+        visible: true
+      },
+      {
+        url: 'https://example.com/Cached/ImageServer',
+        name: 'Cached NAIP',
+        visible: true,
+        exportParams: {
+          renderingRule: '{"rasterFunction":"Stretch"}',
+          interpolation: 'RSP_NearestNeighbor'
+        }
+      }
+    ])
+    expect(getMapImageryLayers(undefined)).toEqual([])
   })
 })
 
