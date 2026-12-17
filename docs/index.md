@@ -40,7 +40,6 @@ You must register each custom widget in your portal. Portal administrator privil
 3. Click **Add Item** and choose *An application.*
 4. Choose *Experience Builder widget,* and provide the URL to your manifest file.
 5. Select the manifest file for your version of Experience Builder from the links in the section above.
-	- For ArcGIS Enterprise v12.2 this will be Experience Builder 1.22. That package is not published yet. Do not register the 1.21 manifest on a 12.2 portal.
 	- For ArcGIS Enterprise v12.1 this is [Experience Builder 1.20](./builder-versions/1.20/audiom/manifest.json).
 	- For ArcGIS Enterprise v12.0 this is [Experience Builder 1.18](./builder-versions/1.18/audiom/manifest.json).
 6. Click the *Title box.*
@@ -58,14 +57,9 @@ Download the zip for the same Experience Builder version you installed. A newer 
 
 1. Download the zip from the table above.
 2. Unzip it. Do not rename the folder inside the archive.
-3. Copy that `audiom` folder to `<ArcGIS Developer Edition>/client/your-extensions/widgets/`. The installed path is `client/your-extensions/widgets/audiom`.
-4. Keep the folder name `audiom`. Experience Builder compares that name to `name` in `manifest.json` and skips the widget when they differ. `Audiom` will not appear.
-5. Restart the Experience Builder client. It regenerates `client/dist/widgets/widgets-info.json` at startup. Do not edit that file. `client/webpack/widgets-info.json` is only a placeholder.
-6. In the builder, open **Insert**. Audiom is in the **Custom** group.
-
-Experience Builder 1.21 installs with pnpm 11.9.0 and Node 24. `npm ci` is rejected. `npm start` still starts the client and server. Developer edition 1.20 and older still install with `npm ci`.
-
-Experience Builder 1.21 is the developer edition after Enterprise 12.1. It is not the Enterprise 12.2 build. Enterprise 12.2 uses Experience Builder 1.22, which is not packaged yet.
+3. Copy that `audiom` folder to `<ArcGIS Developer Edition>/client/your-extensions/widgets/`. Keep the folder name `audiom`.
+4. Restart the Experience Builder client. It regenerates `client/dist/widgets/widgets-info.json` at startup. Do not edit that file. `client/webpack/widgets-info.json` is only a placeholder.
+5. In the builder, open **Insert**. Audiom is in the **Custom** group.
 
 
 ## 🎧 Using the Audiom Widget
