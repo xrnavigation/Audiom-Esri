@@ -161,6 +161,12 @@ jobs:
           VERSION="${PM#pnpm@}"
           npm install -g "pnpm@${VERSION}"
           pnpm --version
+          # The client postinstall runs `pnpm import --ignore-workspace` in
+          # the widget folder. That drops the workspace minimumReleaseAge: 0.
+          # pnpm's default is one day, and import crashes when a package
+          # published inside that window violates it, instead of reporting
+          # the package. 0 is what the Experience Builder workspace already sets.
+          export PNPM_CONFIG_MINIMUM_RELEASE_AGE=0
           pnpm ci
         else
           npm ci
