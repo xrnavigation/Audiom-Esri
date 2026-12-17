@@ -86,6 +86,11 @@ describe('Audiom widget as a runtime host', () => {
     expect(translations['pt-BR'].mapViewer).not.toEqual(translations.en.mapViewer)
   })
 
+  it('stamps the program marker the release check greps for after minification', () => {
+    const { handle } = start()
+    expect(Object.getOwnPropertyDescriptor(handle.runtime, 'programBuild')?.value).toBe('audiom-exb-program')
+  })
+
   it('uses the primary pack for cues when the chosen pack already is /default', () => {
     const { runtime } = start({ soundpackUrl: 'https://audiom.net/default', soundpackFallbackUrl: undefined })
     expect(runtime.config.options.defaultSoundpack).toBe('https://audiom.net/default')

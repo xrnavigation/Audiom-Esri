@@ -27,6 +27,23 @@ import { RUNTIME_LOCALES, RUNTIME_TRANSLATIONS, runtimeLocale } from './runtimeL
  */
 export const HOST_CONTRACT_VERSION = '1.3'
 
+/**
+ * Minified names do not survive the widget build. The release check greps
+ * for this literal, which the old session factory stamped and the published
+ * runtime does not. It has to be applied on the program path: a bundle that
+ * dropped that path must not still contain it.
+ */
+const AUDIOM_PROGRAM_BUILD = 'audiom-exb-program'
+
+function stampProgramBuild<T extends object> (runtime: T): T {
+  Object.defineProperty(runtime, 'programBuild', {
+    configurable: true,
+    enumerable: false,
+    value: AUDIOM_PROGRAM_BUILD
+  })
+  return runtime
+}
+
 /** True when a runtime's `major.minor` contract version is at least this one. */
 function contractAtLeast (version: string | undefined, major: number, minor: number): boolean {
   const [runtimeMajor, runtimeMinor] = (version || '').split('.').map(Number)
@@ -263,7 +280,7 @@ export function startBundledRuntime (options: BundledRuntimeOptions): BundledRun
     }
     return await loadRulesFile(rulesRef.url) as Awaited<ReturnType<InProcessRuntimeConfig['resolveRules']>>
   }
-  handle.runtime = createInProcessRuntime({
+  handle.runtime = stampProgramBuild(createInProcessRuntime({
     sessionId,
     container: options.container,
     // LngLat is a branded [lng, lat] tuple; the brand has no runtime form.
@@ -281,7 +298,7 @@ export function startBundledRuntime (options: BundledRuntimeOptions): BundledRun
       locales: RUNTIME_LOCALES,
       translationResources: RUNTIME_TRANSLATIONS
     }
-  }, host)
+  }, host))
 
   const fail = (error: unknown) => {
     handle.lastError = errorMessage(error)
