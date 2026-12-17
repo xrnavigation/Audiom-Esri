@@ -1,0 +1,6 @@
+{
+	"id": "widget-1-2-3",
+	"category": "Changed",
+	"summary": "The Audiom widget version is 1.2.3.",
+	"details": "Saved experiences from 1.2.0 keep working. Install the manifest or zip for the Experience Builder version in use, including 1.21. Enterprise 12.2 still has no package."
+}
