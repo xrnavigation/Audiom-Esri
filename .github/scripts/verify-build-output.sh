@@ -35,7 +35,8 @@ if [ -n "$FORBIDDEN" ] && grep -rqF -- "$FORBIDDEN" "$OUT"; then
   fail "forbidden string '$FORBIDDEN' found in build output"
 fi
 
-# Class names are mangled. createRuntimeSession stamps this literal.
+# Class names are mangled. bundledRuntime.ts stamps this literal when it
+# creates the in-process runtime. The published package does not.
 # Search every emitted script, including lazy chunks copied beside the widget.
 # An external require("maplibre-gl") or require("next/router") is allowed.
 if ! grep -rqF --include='*.js' 'audiom-exb-program' "$OUT"; then

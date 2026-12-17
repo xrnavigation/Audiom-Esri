@@ -1,0 +1,5 @@
+{
+	"id": "bundled-status-read-once",
+	"category": "Fixed",
+	"summary": "The bundled widget's screen-reader status reads a runtime error once, without a doubled period."
+}

@@ -1,0 +1,1 @@
+System.register([],function(e){return{execute:function(){e({zoomIn:"\u653e\u5927",zoomOut:"\u7f29\u5c0f",resetBearing:"\u91cd\u7f6e\u4e3a\u671d\u5317",enterFullscreen:"\u8fdb\u5165\u5168\u5c4f",exitFullscreen:"\u9000\u51fa\u5168\u5c4f",recenterMap:"\u5c06\u5730\u56fe\u91cd\u65b0\u5c45\u4e2d\u5230\u5934\u50cf"})}}});

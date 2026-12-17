@@ -40,6 +40,21 @@ const fakeManager = {
   removeChangeListener: jest.fn()
 }
 
+/**
+ * Jest cannot load the published runtime (its exports name only an `import`
+ * condition). A stand-in answers every contract call as applied.
+ */
+const runtimeConfigs: Array<{ container: HTMLElement, start?: unknown }> = []
+jest.mock('@xrnavigation/audiom-runtime/in-process', () => ({
+  createInProcessRuntime: (config: { container: HTMLElement, start?: unknown }) => {
+    runtimeConfigs.push(config)
+    return new Proxy({}, {
+      get: () => (message: object) => Promise.resolve({ ...message, payload: { status: 'applied' } })
+    })
+  }
+}), { virtual: true })
+jest.mock('@xrnavigation/audiom-runtime/labels', () => ({ labelStyle: (): null => null }), { virtual: true })
+
 jest.mock('../../src/utils/mapSyncManager', () => ({
   __esModule: true,
   AUTO_SYNC_LAYERS: true,
@@ -209,6 +224,15 @@ describe('Audiom runtime widget', () => {
 
   it('renders an Esri map in the widget for bundled mode', async () => {
     const created: Array<{ container: HTMLElement, map: unknown }> = []
+    const views: Array<{ padding?: unknown }> = []
+    // jsdom has no ResizeObserver; the browsers the widget runs in do.
+    const resized: Array<() => void> = []
+    ;(globalThis as any).ResizeObserver = class {
+      constructor (callback: () => void) { resized.push(callback) }
+      observe () {}
+      unobserve () {}
+      disconnect () {}
+    }
     setMapModuleLoader(async (modules) => {
       if (modules[0] === 'esri/layers/GraphicsLayer') {
         return [class GraphicsLayer {
@@ -222,10 +246,13 @@ describe('Audiom runtime widget', () => {
       class MapView {
         container: HTMLElement
         map: unknown
+        padding?: unknown
         constructor (properties: { container: HTMLElement, map: unknown }) {
           this.container = properties.container
           this.map = properties.map
           created.push(properties)
+          views.push(this)
+          properties.container.getBoundingClientRect = () => ({ left: 0, top: 0, right: 400, bottom: 800 }) as DOMRect
           properties.container.dataset.mapMounted = 'true'
         }
         destroy () {}
@@ -242,6 +269,7 @@ describe('Audiom runtime widget', () => {
       }) as any,
       useMapWidgetIds: ['external-map'] as unknown as ImmutableArray<string>
     })
+    runtimeConfigs.length = 0
     const { container, unmount } = render(<Widget widgetId="audiom-bundled" />)
     expect(container.querySelector('iframe')).toBeNull()
     expect(container.querySelector('button')).toBeNull()
@@ -252,6 +280,35 @@ describe('Audiom runtime widget', () => {
     })
     expect(map!.getAttribute('data-map-mounted')).toBe('true')
     expect(map!.getAttribute('tabindex')).toBe('0')
+    // The runtime mounts its viewer in the overlay over the map, opening at the configured centre.
+    expect(runtimeConfigs).toHaveLength(1)
+    expect(runtimeConfigs[0].container.classList.contains('audiom-runtime-overlay')).toBe(true)
+    expect(runtimeConfigs[0].start).toEqual([-77.45, 38.77])
+    // The map controls drive the Esri view once it exists.
+    expect(container.querySelector('button[aria-label="Zoom in"]')).not.toBeNull()
+    expect(container.querySelector('button[aria-label="Recenter map on avatar"]')).not.toBeNull()
+    // Once the runtime's viewer has mounted, the controls sit in its map
+    // region, below its header and beside its menu, not over them.
+    const region = document.createElement('div')
+    region.id = 'audiom-bundled-visual-map'
+    region.getBoundingClientRect = () => ({ left: 1, top: 151, right: 399, bottom: 540 }) as DOMRect
+    await React.act(async () => {
+      runtimeConfigs[0].container.appendChild(region)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(region.querySelector('button[aria-label="Zoom in"]')).not.toBeNull()
+    // The Esri view's centre is the map region the viewer leaves uncovered...
+    expect(views[0].padding).toEqual({ top: 151, right: 1, bottom: 260, left: 1 })
+    // ...less the legend once it mounts there.
+    const legend = document.createElement('div')
+    legend.setAttribute('data-audiom-legend', '')
+    legend.getBoundingClientRect = () => ({ left: 9, top: 159, right: 233, bottom: 431 }) as DOMRect
+    await React.act(async () => {
+      region.appendChild(legend)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(views[0].padding).toEqual({ top: 151, right: 1, bottom: 260, left: 233 })
+    expect(resized.length).toBeGreaterThan(0)
     expect(publishedMapViews).toEqual([expect.objectContaining({
       mapWidgetId: 'audiom-bundled',
       isActive: true,
@@ -261,6 +318,62 @@ describe('Audiom runtime widget', () => {
     expect(created.length).toBe(1)
     expect((created[0].map as { properties: { portalItem?: { id: string } } }).properties.portalItem?.id).toBe('item-1')
     expect((created[0] as { center?: [number, number] }).center).toEqual([-77.45, 38.77])
+    setMapModuleLoader(null)
+    delete (globalThis as any).ResizeObserver
+  })
+
+  it('does not reload the point module or reinstall view watches while idle', async () => {
+    let pointLoads = 0
+    const watched: string[] = []
+    setMapModuleLoader(async (modules) => {
+      if (modules[0] === 'esri/Graphic') {
+        pointLoads += 1
+        // A restarting effect would import again on every flush. Stop that
+        // chain so the assertion can fail instead of hanging the test.
+        if (pointLoads > 4) return new Promise(() => { /* leave the restart pending so the test can fail */ })
+        return [
+          class Graphic {},
+          class Point { constructor (public props: unknown) {} }
+        ]
+      }
+      if (modules[0] === 'esri/layers/GraphicsLayer') {
+        return [class GraphicsLayer { constructor (public properties: unknown) {} }]
+      }
+      return [
+        class Map { constructor (public properties: unknown) {} },
+        class MapView {
+          constructor (properties: { container: HTMLElement }) {
+            properties.container.dataset.mapMounted = 'true'
+          }
+          toScreen () { return { x: 40, y: 50 } }
+          watch (name: string) {
+            watched.push(name)
+            return { remove () {} }
+          }
+          on () { return { remove () {} } }
+          destroy () {}
+        }
+      ]
+    })
+    const Widget = wrapWidget(_Widget, {
+      config: makeImmutableConfig({
+        runtimeLocation: RuntimeLocation.Bundled,
+        mapItemId: 'item-idle',
+        centerLongitude: -77.45,
+        centerLatitude: 38.77
+      }) as any
+    })
+    const { container, unmount } = render(<Widget widgetId="audiom-idle" />)
+    for (let flush = 0; flush < 6; flush += 1) {
+      await React.act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+    expect(container.querySelector('button')).not.toBeNull()
+    expect(pointLoads).toBe(1)
+    // Each property once: the placement's view frame, and the map controls' zoom, rotation and camera.
+    expect([...watched].sort()).toEqual(['camera', 'extent', 'rotation', 'size', 'stationary', 'zoom'])
+    unmount()
     setMapModuleLoader(null)
   })
 
@@ -433,5 +546,56 @@ describe('Audiom runtime widget', () => {
     })
     const src = iframe.getAttribute('src')!
     expect(src).not.toContain('<script>')
+  })
+
+  it('sends the host experience on the iframe when the app id is an item id', () => {
+    const itemId = 'cbd2f9848c4849c89dae5fcb6a31dc45'
+    const experienceUrl = `https://experience.arcgis.com/experience/${itemId}`
+    const store = getAppStore() as unknown as { getState: () => { appId?: string | null } }
+    const state = store.getState()
+    const previous = state.appId
+    state.appId = itemId
+    try {
+      const Widget = wrapWidget(_Widget, { config: makeImmutableConfig() as any })
+      const { container } = render(<Widget widgetId="audiom-experience" />)
+      const src = container.querySelector('iframe')!.getAttribute('src')!
+      expect(src).toContain(`experience=${encodeURIComponent(experienceUrl)}`)
+    } finally {
+      state.appId = previous
+    }
+  })
+
+  it('omits experience when the app id is a Developer Edition number', () => {
+    const store = getAppStore() as unknown as { getState: () => { appId?: string | null } }
+    const state = store.getState()
+    const previous = state.appId
+    state.appId = '1'
+    try {
+      const Widget = wrapWidget(_Widget, { config: makeImmutableConfig() as any })
+      const { container } = render(<Widget widgetId="audiom-dev-edition" />)
+      const src = container.querySelector('iframe')!.getAttribute('src')!
+      expect(src).not.toContain('experience=')
+    } finally {
+      state.appId = previous
+    }
+  })
+
+  it('still draws no iframe in bundled mode when the app id is an item id', () => {
+    const store = getAppStore() as unknown as { getState: () => { appId?: string | null } }
+    const state = store.getState()
+    const previous = state.appId
+    state.appId = 'cbd2f9848c4849c89dae5fcb6a31dc45'
+    try {
+      const Widget = wrapWidget(_Widget, {
+        config: makeImmutableConfig({
+          runtimeLocation: RuntimeLocation.Bundled,
+          mapItemId: ''
+        }) as any
+      })
+      const { container } = render(<Widget widgetId="audiom-bundled-experience" />)
+      expect(container.querySelector('iframe')).toBeNull()
+    } finally {
+      state.appId = previous
+    }
   })
 })

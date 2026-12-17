@@ -1,0 +1,5 @@
+{
+	"id": "exb-1-21-pnpm-import-age",
+	"kind": "internal",
+	"reason": "Experience Builder 1.21's client postinstall imports the widget lock with pnpm import --ignore-workspace, which ignores the workspace minimumReleaseAge of 0. pnpm's default one-day age policy then crashes that import, so only the 1.21 build failed after the program had a package published inside that window. The install sets PNPM_CONFIG_MINIMUM_RELEASE_AGE=0 for that pnpm ci. The built widget is unchanged."
+}

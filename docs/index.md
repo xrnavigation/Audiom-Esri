@@ -16,14 +16,14 @@ This page provides a list of different maps made using the Audiom widget for ESR
 Please ensure that you select the manifest file appropriate to your version of ArcGIS Experience Builder in ArcGIS Enterprise. [Here is a link to the version matrix provided by Esri.](https://developers.arcgis.com/experience-builder/guide/release-versions/)
 The Audiom widget is packaged for the following ArcGIS Experience Builder versions. **Bold** is the build that shipped with that Enterprise release. A second link on the same row is a later developer edition with no Enterprise release of its own.
 
-| ArcGIS Enterprise | Build Manifest |
-| :--- | :--- |
-| 12.1 | [Experience Builder 1.21 build manifest](./builder-versions/1.21/audiom/manifest.json)<br>**[Experience Builder 1.20 build manifest](./builder-versions/1.20/audiom/manifest.json)** |
-| 12.0 | [Experience Builder 1.19 build manifest](./builder-versions/1.19/audiom/manifest.json)<br>**[Experience Builder 1.18 build manifest](./builder-versions/1.18/audiom/manifest.json)** |
-| 11.5 | **[Experience Builder 1.17 build manifest](./builder-versions/1.17/audiom/manifest.json)** |
-| 11.4 | [Experience Builder 1.16 build manifest](./builder-versions/1.16/audiom/manifest.json)<br>**[Experience Builder 1.15 build manifest](./builder-versions/1.15/audiom/manifest.json)** |
-| 11.3 | **[Experience Builder 1.14 build manifest](./builder-versions/1.14/audiom/manifest.json)** |
-| 11.2 | [Experience Builder 1.13 build manifest](./builder-versions/1.13/audiom/manifest.json)<br>**[Experience Builder 1.12 build manifest](./builder-versions/1.12/audiom/manifest.json)** |
+| ArcGIS Enterprise | Build manifest | Download |
+| :--- | :--- | :--- |
+| 12.1 | [Experience Builder 1.21 build manifest](./builder-versions/1.21/audiom/manifest.json)<br>**[Experience Builder 1.20 build manifest](./builder-versions/1.20/audiom/manifest.json)** | [1.21 zip](./builder-versions/1.21/audiom-exb-1.21.zip)<br>**[1.20 zip](./builder-versions/1.20/audiom-exb-1.20.zip)** |
+| 12.0 | [Experience Builder 1.19 build manifest](./builder-versions/1.19/audiom/manifest.json)<br>**[Experience Builder 1.18 build manifest](./builder-versions/1.18/audiom/manifest.json)** | [1.19 zip](./builder-versions/1.19/audiom-exb-1.19.zip)<br>**[1.18 zip](./builder-versions/1.18/audiom-exb-1.18.zip)** |
+| 11.5 | **[Experience Builder 1.17 build manifest](./builder-versions/1.17/audiom/manifest.json)** | **[1.17 zip](./builder-versions/1.17/audiom-exb-1.17.zip)** |
+| 11.4 | [Experience Builder 1.16 build manifest](./builder-versions/1.16/audiom/manifest.json)<br>**[Experience Builder 1.15 build manifest](./builder-versions/1.15/audiom/manifest.json)** | [1.16 zip](./builder-versions/1.16/audiom-exb-1.16.zip)<br>**[1.15 zip](./builder-versions/1.15/audiom-exb-1.15.zip)** |
+| 11.3 | **[Experience Builder 1.14 build manifest](./builder-versions/1.14/audiom/manifest.json)** | **[1.14 zip](./builder-versions/1.14/audiom-exb-1.14.zip)** |
+| 11.2 | [Experience Builder 1.13 build manifest](./builder-versions/1.13/audiom/manifest.json)<br>**[Experience Builder 1.12 build manifest](./builder-versions/1.12/audiom/manifest.json)** | [1.13 zip](./builder-versions/1.13/audiom-exb-1.13.zip)<br>**[1.12 zip](./builder-versions/1.12/audiom-exb-1.12.zip)** |
 
 ## 📦 Installing the Audiom Widget
 
@@ -54,10 +54,16 @@ You must register each custom widget in your portal. Portal administrator privil
 
 ### 🖥️ For ArcGIS Developer Edition Users
 
-Copy the `audiom` folder for your Experience Builder version into `<ArcGIS Developer Edition>/client/your-extensions/widgets/`. Keep the folder name `audiom`.
+Download the zip for the same Experience Builder version you installed. A newer package can be listed and still fail to load. Unzipping the archive produces one folder named `audiom`. Copy that folder to `<ArcGIS Developer Edition>/client/your-extensions/widgets/`.
 
-- Developer edition 1.21: [Experience Builder 1.21 widget](./builder-versions/1.21/audiom/manifest.json). That folder is published with the downloadable widget build. Experience Builder 1.21 itself installs with pnpm 11.9.0 and Node 24. `npm ci` is rejected. `npm start` still starts the client and server.
-- Developer edition 1.20 and older: use the matching folder under `builder-versions/`. Those builder versions still install with `npm ci`.
+1. Download the zip from the table above.
+2. Unzip it. Do not rename the folder inside the archive.
+3. Copy that `audiom` folder to `<ArcGIS Developer Edition>/client/your-extensions/widgets/`. The installed path is `client/your-extensions/widgets/audiom`.
+4. Keep the folder name `audiom`. Experience Builder compares that name to `name` in `manifest.json` and skips the widget when they differ. `Audiom` will not appear.
+5. Restart the Experience Builder client. It regenerates `client/dist/widgets/widgets-info.json` at startup. Do not edit that file. `client/webpack/widgets-info.json` is only a placeholder.
+6. In the builder, open **Insert**. Audiom is in the **Custom** group.
+
+Experience Builder 1.21 installs with pnpm 11.9.0 and Node 24. `npm ci` is rejected. `npm start` still starts the client and server. Developer edition 1.20 and older still install with `npm ci`.
 
 Experience Builder 1.21 is the developer edition after Enterprise 12.1. It is not the Enterprise 12.2 build. Enterprise 12.2 uses Experience Builder 1.22, which is not packaged yet.
 

@@ -34,7 +34,9 @@ export interface MapViewEvent {
 export interface MapHitGraphic {
   attributes?: Record<string, unknown> & { audiomAvatar?: boolean, audiomLabel?: boolean }
   layer?: {
+    id?: string
     title?: string
+    geometryType?: string
     displayField?: string
     objectIdField?: string
     popupTemplate?: { title?: string }
@@ -61,6 +63,8 @@ export interface FeatureClickPoint {
   name?: string
   /** Clicked graphic's attributes, for the selected statistic value. */
   attributes?: Record<string, unknown>
+  /** The layer of the painted graphic the hit found, for the runtime's record of it. */
+  layer?: MapHitGraphic['layer']
   /** False when this is the load position, which must not open a tooltip. */
   openPopup?: boolean
 }
@@ -88,6 +92,8 @@ export interface MountedMapView {
   }
   navigation?: { browserTouchPanEnabled?: boolean, mouseWheelZoomEnabled?: boolean }
   container?: HTMLElement
+  /** Screen margin the view leaves out of its centre: what the runtime's viewer covers. */
+  padding?: { top?: number, right?: number, bottom?: number, left?: number }
   ui?: {
     components?: string[]
   }
@@ -168,15 +174,38 @@ async function loadArcGisModules (modules: string[]): Promise<unknown[]> {
 }
 
 let moduleLoader: ModuleLoader = loadArcGisModules
+let pointConstructor: Promise<AvatarModules['Point']> | null = null
 
 /** The loader used by the map and by feature projection. */
 export function loadMapModules (modules: string[]): Promise<unknown[]> {
   return moduleLoader(modules)
 }
 
+/**
+ * One import for every projection. SystemJS enumerates window on each
+ * import, including a module it has already loaded.
+ */
+function loadPointConstructor (): Promise<AvatarModules['Point']> {
+  if (!pointConstructor) {
+    pointConstructor = moduleLoader([
+      'esri/Graphic',
+      'esri/geometry/Point'
+    ]).then((loaded) => {
+      const Point = loaded[1] as AvatarModules['Point'] | undefined
+      if (!Point) throw new Error('Esri point module did not load')
+      return Point
+    }).catch((error: unknown) => {
+      pointConstructor = null
+      throw error
+    })
+  }
+  return pointConstructor
+}
+
 /** Tests replace the ArcGIS loader so jsdom never constructs a WebGL view. */
 export function setMapModuleLoader (loader: ModuleLoader | null): void {
   moduleLoader = loader || loadArcGisModules
+  pointConstructor = null
 }
 
 type SurfaceHost = HTMLElement & { __audiomSurface?: MountedMapSurface }
@@ -516,16 +545,23 @@ function isLevelUse (use: string): boolean {
  */
 export async function roomUnderHit (
   hit: MapViewHit | null | undefined
-): Promise<{ name: string | null, attributes: Record<string, unknown> | null } | null> {
+): Promise<HitDetails | null> {
   const graphics = (hit?.results || [])
     .map((result) => result.graphic)
     .filter((graphic): graphic is MapHitGraphic => Boolean(graphic) && !isAudiomChrome(graphic))
-  const quick = graphics.find((graphic) => isRoomUse(useTypeOf(graphic.attributes)))
-  if (quick) return featureDetails(quick)
   // One painted graphic. Querying every hit in order waited on the feature
   // service before the tooltip could leave the previous plot.
-  const painted = graphics.find((graphic) => graphicIsRendered(graphic) && !isLevelUse(useTypeOf(graphic.attributes)))
-  return painted ? featureDetails(painted) : null
+  const place = graphics.find((graphic) => isRoomUse(useTypeOf(graphic.attributes))) ??
+    graphics.find((graphic) => graphicIsRendered(graphic) && !isLevelUse(useTypeOf(graphic.attributes)))
+  if (!place) return null
+  return { ...await featureDetails(place), layer: place.layer }
+}
+
+/** The painted graphic a hit found: its name, attributes and layer. */
+export interface HitDetails {
+  name: string | null
+  attributes: Record<string, unknown> | null
+  layer?: MapHitGraphic['layer']
 }
 
 /**
@@ -609,10 +645,7 @@ async function projectGeographic (
   latitude: number
 ): Promise<{ x: number, y: number } | null> {
   if (!surface.view.toScreen) return null
-  const [, Point] = await moduleLoader([
-    'esri/Graphic',
-    'esri/geometry/Point'
-  ]) as [AvatarModules['Graphic'], AvatarModules['Point']]
+  const Point = await loadPointConstructor()
   const projected = surface.view.toScreen(new Point({ longitude, latitude }))
   if (projected?.x == null || projected.y == null) return null
   return { x: projected.x, y: projected.y }
