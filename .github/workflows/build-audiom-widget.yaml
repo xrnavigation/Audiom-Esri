@@ -82,9 +82,9 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v4
 
-    # The widget installs @xrnavigation/audiom-runtime and its @xrnavigation
-    # dependencies from GitHub Packages. This token already reads packages in
-    # @xrnavigation.
+    # The widget installs @xrnavigation/audiom-runtime, @xrnavigation/audiom-embedder,
+    # and their @xrnavigation dependencies from GitHub Packages. This token already
+    # reads packages in @xrnavigation.
     - name: Require packages token
       env:
         AUDIOM_FRONTEND_TOKEN: ${{ secrets.AUDIOM_FRONTEND_TOKEN }}
@@ -129,8 +129,8 @@ jobs:
     - name: Rewrite Audiom base URL for production
       run: python "$SCRIPTS_DIR/rewrite-url.py" "ArcGIS/client/your-extensions" --require-match
 
-    # The runtime package and its dependencies. The webpack overlay stops the
-    # build when this folder has no installed runtime.
+    # The runtime and embedder packages. The webpack overlay stops the build
+    # when either package is missing from this folder.
     # 1.20 and older install the widget lockfile with npm. 1.21's client
     # postinstall imports that lockfile and runs pnpm ci, so a prior npm ci
     # would leave a node_modules tree pnpm refuses to replace.

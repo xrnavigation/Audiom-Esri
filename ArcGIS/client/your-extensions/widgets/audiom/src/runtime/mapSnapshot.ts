@@ -1,5 +1,5 @@
 import type { HostRecord, SourceSnapshot } from '@xrnavigation/audiom-runtime/contract'
-import { MapType } from '../../../../shared/audiom-client/AudiomSource'
+import { MapType } from '@xrnavigation/audiom-embedder/dist/AudiomSource'
 import { isDataSourceLayerType, isRasterLayerType } from '../utils/mapEnums'
 import { DISPLAY_NAME_FIELDS } from './featureFields'
 import { graphicName, loadMapModules } from './esriMapSurface'
