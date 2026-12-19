@@ -1,23 +1,29 @@
-name: Build & Publish Audiom Widget
+name: Build and Test Audiom Widget
 
-# Requirement 3: only run on pushes to main/master.
-# Requirement 2: only build when the `audiom` widget itself changed. Scoping the
-# trigger to the widget's source folder means the workflow runs *if and only if*
-# the Audiom widget was modified. (Docs commits made by this workflow touch only
-# `docs/**`, so they never re-trigger it.)
+# Build and test only. A v* tag is what publishes docs; see
+# release-audiom-widget.yaml. Path filters keep unrelated commits from
+# downloading every Experience Builder release. Docs commits touch only
+# docs/**, so they do not re-trigger this workflow.
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, release/**]
     paths:
     - 'ArcGIS/client/your-extensions/widgets/audiom/**'
     - '.github/workflows/build-audiom-widget.yaml'
+    - '.github/workflows/release-audiom-widget.yaml'
+    - '.github/scripts/**'
     - 'utils/setup_arcgis.py'
-    - '.github/scripts/verify-build-output.sh'
-    - '.github/scripts/tests/test-scripts.sh'
+  pull_request:
+    branches: [main, master, release/**]
+    paths:
+    - 'ArcGIS/client/your-extensions/widgets/audiom/**'
+    - '.github/workflows/build-audiom-widget.yaml'
+    - '.github/workflows/release-audiom-widget.yaml'
+    - '.github/scripts/**'
+    - 'utils/setup_arcgis.py'
   workflow_dispatch:
+  workflow_call:
 
-
-# Least privilege by default; the publish job elevates to `write` where needed.
 permissions:
   contents: read
 
@@ -33,7 +39,6 @@ env:
   # every step calls the same location regardless of its working directory.
   SCRIPTS_DIR: ${{ github.workspace }}/.github/scripts
 
-# Serialize runs on the same branch so the docs-publishing commit never races.
 concurrency:
   group: build-audiom-${{ github.ref }}
   cancel-in-progress: false
@@ -76,15 +81,18 @@ jobs:
           node-version: '24'
         # 1.21 recommends Node 24 and requires Node 22+. It installs with the
         # pnpm version in the extracted package.json, not npm ci.
+        # Move run-tests to the newest entry when a later release is added.
+        # Every entry is still built; only this one runs the widget test suite.
         - exb-version: '1.21'
           node-version: '24'
+          run-tests: true
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
 
-    # The widget installs @xrnavigation/audiom-runtime and its @xrnavigation
-    # dependencies from GitHub Packages. This token already reads packages in
-    # @xrnavigation.
+    # The widget installs @xrnavigation/audiom-runtime, @xrnavigation/audiom-embedder,
+    # and their @xrnavigation dependencies from GitHub Packages. This token already
+    # reads packages in @xrnavigation.
     - name: Require packages token
       env:
         AUDIOM_FRONTEND_TOKEN: ${{ secrets.AUDIOM_FRONTEND_TOKEN }}
@@ -129,8 +137,8 @@ jobs:
     - name: Rewrite Audiom base URL for production
       run: python "$SCRIPTS_DIR/rewrite-url.py" "ArcGIS/client/your-extensions" --require-match
 
-    # The runtime package and its dependencies. The webpack overlay stops the
-    # build when this folder has no installed runtime.
+    # The runtime and embedder packages. The webpack overlay stops the build
+    # when either package is missing from this folder.
     # 1.20 and older install the widget lockfile with npm. 1.21's client
     # postinstall imports that lockfile and runs pnpm ci, so a prior npm ci
     # would leave a node_modules tree pnpm refuses to replace.
@@ -172,6 +180,13 @@ jobs:
           npm ci
         fi
 
+    # The source rewrite above runs before install and skips node_modules.
+    # The published embedder still defaults to the staging host, and webpack
+    # bundles that string. Rewrite installed @xrnavigation packages after the
+    # client postinstall, which is the install that actually remains.
+    - name: Rewrite installed package URLs for production
+      run: python "$SCRIPTS_DIR/rewrite-url.py" "ArcGIS/client/your-extensions/widgets/audiom/node_modules" --include-node-modules
+
     # Developer Edition 1.18+ emits the downloadable widget, including lazy
     # import() chunks, with build:for-download. Older releases keep build:prod.
     # build:for-download writes dist-download. Older build:prod writes dist
@@ -209,6 +224,30 @@ jobs:
           bash "$SCRIPTS_DIR/verify-build-output.sh" "${{ steps.widget-out.outputs.path }}" "${{ matrix.exb-version }}" "$AUDIOM_ORIGINAL_URL"
         fi
 
+    # Jest resolves jimu-* to dist/. build:for-download writes dist-download,
+    # so link those packages into dist first. Only the newest matrix entry
+    # runs the suite; every entry is still built and verified above.
+    - name: Test Audiom widget
+      if: matrix.run-tests
+      working-directory: ArcGIS/client
+      run: |
+        if [ ! -e dist/jimu-core ] && [ -d dist-download/jimu-core ]; then
+          mkdir -p dist
+          for name in jimu-core jimu-theme jimu-ui jimu-for-builder jimu-data-source jimu-arcgis jimu-layouts builder site arcgis-charts-components arcgis-map-components arcgis-coding-components arcgis-portal-components calcite-components; do
+            if [ -d "dist-download/$name" ] && [ ! -e "dist/$name" ]; then
+              ln -s "../dist-download/$name" "dist/$name"
+            fi
+          done
+        fi
+        if [ ! -e dist/jimu-core ]; then
+          echo "::error::Widget tests need dist/jimu-core from the client build."
+          exit 1
+        fi
+        # Jest 30, shipped with Experience Builder 1.21, removed the config
+        # option testPathPattern. The replacement is CLI-only.
+        npm test -- --testPathPatterns=your-extensions/widgets/audiom --watchman=false
+        node your-extensions/widgets/audiom/exb-webpack/widget-webpack-override.test.js
+
     # Upload each version's build as an artifact; fail if there are no files.
     - name: Upload built widget artifact
       uses: actions/upload-artifact@v4
@@ -217,49 +256,12 @@ jobs:
         path: ${{ steps.widget-out.outputs.path }}
         if-no-files-found: error
 
-  publish-docs:
-    name: Publish builds to docs
-    needs: build
+  test-scripts:
+    name: Test workflow scripts
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
-    # Check out the branch tip (not the detached trigger SHA) so we can commit
-    # and push the documentation update back to it.
     - name: Checkout repository
       uses: actions/checkout@v4
-      with:
-        ref: ${{ github.ref_name }}
 
-    # Download every version's build artifact.
-    - name: Download all widget build artifacts
-      uses: actions/download-artifact@v4
-      with:
-        path: artifacts
-        pattern: audiom-*
-
-    # Fail if nothing was uploaded, or any artifact is empty / stamped wrong.
-    - name: Verify downloaded artifacts
-      run: bash "$SCRIPTS_DIR/verify-artifacts.sh" artifacts
-
-    # Map each `audiom-<version>` artifact into its versioned docs folder.
-    - name: Copy builds into docs
-      run: bash "$SCRIPTS_DIR/copy-to-docs.sh" artifacts docs/builder-versions
-
-    # Zip each copied widget so the docs site can offer the same build as a
-    # download. The archive root is the audiom folder used by developer edition.
-    - name: Package downloadable widget zips
-      run: python3 "$SCRIPTS_DIR/package-widget-zips.py" docs/builder-versions
-
-    # Commit the refreshed builds and push the commit.
-    - name: Commit and push documentation updates
-      run: |
-        git config user.name "github-actions[bot]"
-        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        git add docs/builder-versions
-        if git diff --cached --quiet; then
-          echo "No documentation changes to commit."
-        else
-          git commit -m "docs: Update Audiom widget builds."
-          git push
-        fi
+    - name: Run script tests
+      run: bash .github/scripts/tests/test-scripts.sh

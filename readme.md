@@ -142,7 +142,7 @@ volumes:
 
 ## Bundled widget build
 
-Bundled mode runs the published Audiom runtime, `@xrnavigation/audiom-runtime` from GitHub Packages, inside the widget. Its version is in `client/your-extensions/widgets/audiom/package.json`. Install it before starting or building the client:
+Bundled mode runs the published Audiom runtime, `@xrnavigation/audiom-runtime` from GitHub Packages, inside the widget. The widget also uses `@xrnavigation/audiom-embedder` from that registry instead of a copy under `your-extensions/shared`. Both versions are in `client/your-extensions/widgets/audiom/package.json`. Install them before starting or building the client:
 
 ```bash
 cd ./ArcGIS/client/your-extensions/widgets/audiom

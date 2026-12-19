@@ -1,0 +1,5 @@
+{
+	"id": "rewrite-installed-package-url",
+	"kind": "internal",
+	"reason": "The downloadable widget build rewrites the staging host inside installed @xrnavigation packages after install. The published embedder ships that host as its default, and webpack bundles it after the source rewrite. The widget source still defaults to staging; the downloadable build still uses the production host."
+}
