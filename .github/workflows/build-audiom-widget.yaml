@@ -243,7 +243,9 @@ jobs:
           echo "::error::Widget tests need dist/jimu-core from the client build."
           exit 1
         fi
-        npm test -- --testPathPattern=your-extensions/widgets/audiom --watchman=false
+        # Jest 30, shipped with Experience Builder 1.21, removed the config
+        # option testPathPattern. The replacement is CLI-only.
+        npm test -- --testPathPatterns=your-extensions/widgets/audiom --watchman=false
         node your-extensions/widgets/audiom/exb-webpack/widget-webpack-override.test.js
 
     # Upload each version's build as an artifact; fail if there are no files.
