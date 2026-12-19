@@ -10,7 +10,7 @@ import {
   mapConfigFromView
 } from '../../src/utils/mapUtils'
 import { FilterType } from '../../src/setting/enums'
-import { MapType } from '@xrnavigation/audiom-embedder/dist/AudiomSource'
+import { MapType } from '../../../../shared/audiom-client/AudiomSource'
 import { toMutableConfig } from '../../src/setting/configs'
 import { makeConfig, makeImmutableConfig, makeSource, makeFilter } from '../helpers/configFactories'
 

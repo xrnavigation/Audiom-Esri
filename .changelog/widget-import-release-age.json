@@ -1,5 +1,0 @@
-{
-	"id": "widget-import-release-age",
-	"kind": "internal",
-	"reason": "The client postinstall imports the widget lock with pnpm import --ignore-workspace, which drops the workspace minimumReleaseAge of 0. The import now passes that setting itself, so a local pnpm install can see a package published the same day without PNPM_CONFIG_MINIMUM_RELEASE_AGE=0. The built widget is unchanged."
-}

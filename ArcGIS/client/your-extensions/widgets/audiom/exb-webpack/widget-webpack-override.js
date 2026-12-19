@@ -6,9 +6,8 @@
  * every Experience Builder extract. Paths below are relative to client/webpack,
  * which is where this file runs.
  *
- * The widget runs the published @xrnavigation/audiom-runtime package and
- * @xrnavigation/audiom-embedder. `npm ci` installs both into
- * widgets/audiom/node_modules.
+ * The widget runs the published @xrnavigation/audiom-runtime package, which
+ * `npm ci` installs into widgets/audiom/node_modules.
  */
 const fs = require('fs')
 const path = require('path')
@@ -27,13 +26,6 @@ const WIDGET_CODE = /widgets[\\/]audiom[\\/].+\.[cm]?[jt]sx?$/
 if (!fs.existsSync(path.join(widgetModules, '@xrnavigation', 'audiom-runtime', 'package.json'))) {
   throw new Error(
     'The Audiom runtime package is not installed: ' + widgetModules +
-    '. Run npm ci in ArcGIS/client/your-extensions/widgets/audiom.'
-  )
-}
-
-if (!fs.existsSync(path.join(widgetModules, '@xrnavigation', 'audiom-embedder', 'package.json'))) {
-  throw new Error(
-    'The Audiom embedder package is not installed: ' + widgetModules +
     '. Run npm ci in ArcGIS/client/your-extensions/widgets/audiom.'
   )
 }

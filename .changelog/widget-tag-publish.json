@@ -1,6 +1,0 @@
-{
-	"id": "widget-tag-publish",
-	"category": "Changed",
-	"summary": "Audiom widget builds are published to the docs site only from a new version tag.",
-	"details": "Pushes and pull requests still build every Experience Builder package and run the widget tests. They do not commit docs/builder-versions. Pushing a tag such as v1.2.4 runs that same build and test, then commits the packages and zips. The tag must match version in the widget manifest and be newer than the version already published."
-}

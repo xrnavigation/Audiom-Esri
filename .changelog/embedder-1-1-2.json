@@ -1,6 +1,0 @@
-{
-	"id": "embedder-1-1-2",
-	"category": "Fixed",
-	"summary": "The widget build can bundle the published Audiom embedder package.",
-	"details": "The widget depends on @xrnavigation/audiom-embedder 1.1.2. That release adds .js extensions to its ESM imports. Experience Builder webpack refuses extensionless imports when the package sets type to module."
-}

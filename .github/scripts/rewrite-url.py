@@ -43,32 +43,15 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Exit non-zero if no occurrences were found (fail the build loudly).",
     )
-    parser.add_argument(
-        "--include-node-modules",
-        action="store_true",
-        help="Also rewrite installed @xrnavigation packages. Other node_modules stay untouched.",
-    )
     return parser.parse_args()
 
 
-def in_xrnavigation_package(path: Path) -> bool:
-    """True for a hoisted @xrnavigation package or its pnpm store entry."""
-    parts = path.parts
-    if ".pnpm" in parts:
-        index = parts.index(".pnpm") + 1
-        if index >= len(parts):
-            return False
-        return parts[index].startswith("@xrnavigation+")
-    return "@xrnavigation" in parts
-
-
-def rewrite_tree(root: Path, frm: str, to: str, include_node_modules: bool = False) -> int:
+def rewrite_tree(root: Path, frm: str, to: str) -> int:
     """Replace frm with to in every text file under root. Returns total occurrences."""
     total = 0
     files_changed = 0
     for path in root.rglob("*"):
-        in_modules = "node_modules" in path.parts
-        if in_modules and not (include_node_modules and in_xrnavigation_package(path)):
+        if "node_modules" in path.parts:
             continue
         if not path.is_file() or path.suffix.lower() not in TEXT_EXTENSIONS:
             continue
@@ -79,11 +62,7 @@ def rewrite_tree(root: Path, frm: str, to: str, include_node_modules: bool = Fal
             continue
         count = text.count(frm)
         if count:
-            try:
-                path.write_text(text.replace(frm, to), encoding="utf-8")
-            except PermissionError:
-                path.chmod(path.stat().st_mode | 0o200)
-                path.write_text(text.replace(frm, to), encoding="utf-8")
+            path.write_text(text.replace(frm, to), encoding="utf-8")
             total += count
             files_changed += 1
             print(f"  {count}x  {path}")
@@ -103,7 +82,7 @@ def main() -> int:
         print(f"::error::root directory not found: {root}", file=sys.stderr)
         return 2
 
-    total = rewrite_tree(root, args.frm, args.to, args.include_node_modules)
+    total = rewrite_tree(root, args.frm, args.to)
 
     if args.require_match and total == 0:
         print(f"::error::no occurrences of '{args.frm}' were found under {root}", file=sys.stderr)

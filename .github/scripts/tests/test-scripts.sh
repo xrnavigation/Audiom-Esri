@@ -44,20 +44,6 @@ expect_failure "empty search string fails" \
   env AUDIOM_ORIGINAL_URL='' AUDIOM_REPLACEMENT_URL='x' \
   "$PYTHON_BIN" "$SCRIPTS_DIR/rewrite-url.py" "$SRC"
 
-PKG="$SRC/widgets/audiom/node_modules/@xrnavigation/audiom-embedder"
-PNPM="$SRC/widgets/audiom/node_modules/.pnpm/@xrnavigation+audiom-embedder@1.1.2/node_modules/@xrnavigation/audiom-embedder"
-OTHER="$SRC/widgets/audiom/node_modules/some-other/index.js"
-mkdir -p "$PKG" "$PNPM" "$(dirname "$OTHER")"
-printf "static defaultBaseURL = '%s';\n" "$STAGING_URL" > "$PKG/AudiomEmbedConfig.js"
-printf "static defaultBaseURL = '%s';\n" "$STAGING_URL" > "$PNPM/AudiomEmbedConfig.js"
-printf "keep %s\n" "$STAGING_URL" > "$OTHER"
-expect_success "rewrites installed @xrnavigation packages" \
-  env AUDIOM_ORIGINAL_URL="$STAGING_URL" AUDIOM_REPLACEMENT_URL="$PRODUCTION_URL" \
-  "$PYTHON_BIN" "$SCRIPTS_DIR/rewrite-url.py" "$SRC/widgets/audiom/node_modules" --include-node-modules
-if grep -qF "$STAGING_URL" "$PKG/AudiomEmbedConfig.js"; then bad "hoisted package rewritten"; else ok "hoisted package rewritten"; fi
-if grep -qF "$PRODUCTION_URL" "$PNPM/AudiomEmbedConfig.js"; then ok "pnpm store package rewritten"; else bad "pnpm store package rewritten"; fi
-if grep -qF "$STAGING_URL" "$OTHER"; then ok "other packages left alone"; else bad "other packages left alone"; fi
-
 echo "== stamp-manifest.sh =="
 printf '{ "name": "audiom", "exbVersion": "1.19" }\n' > "$MANIFEST_FILE"
 expect_success "stamps manifest" bash "$SCRIPTS_DIR/stamp-manifest.sh" "$MANIFEST_FILE" "1.20"
@@ -221,10 +207,10 @@ if grep -q shim-js "$OVERLAY_ROOT/client/webpack/host-jsx-runtime.js"; then
 else
   bad "jsx shim copied"
 fi
-if [ -f "$OVERLAY_ROOT/client/webpack/missing-exb-entry.js" ]; then
-  bad "unlisted overlay file is not copied"
+if grep -q missing-entry "$OVERLAY_ROOT/client/webpack/missing-exb-entry.js"; then
+  ok "missing entry shim copied"
 else
-  ok "unlisted overlay file is not copied"
+  bad "missing entry shim copied"
 fi
 rm -f "$OVERLAY_ROOT/client/your-extensions/widgets/audiom/exb-webpack/host-jsx-runtime.js"
 if "$PYTHON_BIN" -c "
@@ -239,26 +225,6 @@ raise SystemExit(0 if apply_webpack_overlay(Path(r'''$OVERLAY_PY''')) else 1)
 else
   ok "missing overlay source fails"
 fi
-
-echo "== verify-widget-release.py =="
-RELEASE_MANIFEST="$WORK/widget-manifest.json"
-RELEASE_DOCS="$WORK/published-docs"
-printf '{ "version": "1.2.4" }\n' > "$RELEASE_MANIFEST"
-mkdir -p "$RELEASE_DOCS/1.21/audiom"
-printf '{ "version": "1.2.3" }\n' > "$RELEASE_DOCS/1.21/audiom/manifest.json"
-expect_success "new tag passes" "$PYTHON_BIN" "$SCRIPTS_DIR/verify-widget-release.py" "$RELEASE_MANIFEST" "$RELEASE_DOCS" "v1.2.4"
-GOT="$("$PYTHON_BIN" "$SCRIPTS_DIR/verify-widget-release.py" "$RELEASE_MANIFEST" "$RELEASE_DOCS" "refs/tags/v1.2.4")"
-if [ "$GOT" = "1.2.4" ]; then ok "prints the version"; else bad "prints the version"; fi
-expect_failure "tag mismatch fails" "$PYTHON_BIN" "$SCRIPTS_DIR/verify-widget-release.py" "$RELEASE_MANIFEST" "$RELEASE_DOCS" "v1.2.5"
-printf '{ "version": "1.2.3" }\n' > "$RELEASE_MANIFEST"
-expect_failure "already published fails" "$PYTHON_BIN" "$SCRIPTS_DIR/verify-widget-release.py" "$RELEASE_MANIFEST" "$RELEASE_DOCS" "v1.2.3"
-printf '{ "version": "1.2.2" }\n' > "$RELEASE_MANIFEST"
-expect_failure "older than published fails" "$PYTHON_BIN" "$SCRIPTS_DIR/verify-widget-release.py" "$RELEASE_MANIFEST" "$RELEASE_DOCS" "v1.2.2"
-printf '{ "version": "1.10.0" }\n' > "$RELEASE_MANIFEST"
-expect_success "numeric compare is not lexical" "$PYTHON_BIN" "$SCRIPTS_DIR/verify-widget-release.py" "$RELEASE_MANIFEST" "$RELEASE_DOCS" "v1.10.0"
-expect_success "missing docs directory passes" "$PYTHON_BIN" "$SCRIPTS_DIR/verify-widget-release.py" "$RELEASE_MANIFEST" "$WORK/no-docs" "v1.10.0"
-printf '{ "name": "audiom" }\n' > "$RELEASE_DOCS/1.21/audiom/manifest.json"
-expect_failure "published manifest without version fails" "$PYTHON_BIN" "$SCRIPTS_DIR/verify-widget-release.py" "$RELEASE_MANIFEST" "$RELEASE_DOCS" "v1.10.0"
 
 echo
 echo "TOTAL: $PASS passed, $FAIL failed"

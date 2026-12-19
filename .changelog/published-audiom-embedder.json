@@ -1,6 +1,0 @@
-{
-	"id": "published-audiom-embedder",
-	"category": "Changed",
-	"summary": "The widget uses the published Audiom embedder package instead of the shared copy.",
-	"details": "The widget depends on @xrnavigation/audiom-embedder 1.1.0 from GitHub Packages. The vendored copy at client/your-extensions/shared/audiom-client is gone. Install still happens with the widget folder's npm ci, or with the client pnpm install that imports that lockfile. The same NODE_AUTH_TOKEN that reads @xrnavigation packages is required."
-}
