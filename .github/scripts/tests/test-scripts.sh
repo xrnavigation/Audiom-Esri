@@ -44,6 +44,20 @@ expect_failure "empty search string fails" \
   env AUDIOM_ORIGINAL_URL='' AUDIOM_REPLACEMENT_URL='x' \
   "$PYTHON_BIN" "$SCRIPTS_DIR/rewrite-url.py" "$SRC"
 
+PKG="$SRC/widgets/audiom/node_modules/@xrnavigation/audiom-embedder"
+PNPM="$SRC/widgets/audiom/node_modules/.pnpm/@xrnavigation+audiom-embedder@1.1.2/node_modules/@xrnavigation/audiom-embedder"
+OTHER="$SRC/widgets/audiom/node_modules/some-other/index.js"
+mkdir -p "$PKG" "$PNPM" "$(dirname "$OTHER")"
+printf "static defaultBaseURL = '%s';\n" "$STAGING_URL" > "$PKG/AudiomEmbedConfig.js"
+printf "static defaultBaseURL = '%s';\n" "$STAGING_URL" > "$PNPM/AudiomEmbedConfig.js"
+printf "keep %s\n" "$STAGING_URL" > "$OTHER"
+expect_success "rewrites installed @xrnavigation packages" \
+  env AUDIOM_ORIGINAL_URL="$STAGING_URL" AUDIOM_REPLACEMENT_URL="$PRODUCTION_URL" \
+  "$PYTHON_BIN" "$SCRIPTS_DIR/rewrite-url.py" "$SRC/widgets/audiom/node_modules" --include-node-modules
+if grep -qF "$STAGING_URL" "$PKG/AudiomEmbedConfig.js"; then bad "hoisted package rewritten"; else ok "hoisted package rewritten"; fi
+if grep -qF "$PRODUCTION_URL" "$PNPM/AudiomEmbedConfig.js"; then ok "pnpm store package rewritten"; else bad "pnpm store package rewritten"; fi
+if grep -qF "$STAGING_URL" "$OTHER"; then ok "other packages left alone"; else bad "other packages left alone"; fi
+
 echo "== stamp-manifest.sh =="
 printf '{ "name": "audiom", "exbVersion": "1.19" }\n' > "$MANIFEST_FILE"
 expect_success "stamps manifest" bash "$SCRIPTS_DIR/stamp-manifest.sh" "$MANIFEST_FILE" "1.20"

@@ -180,6 +180,13 @@ jobs:
           npm ci
         fi
 
+    # The source rewrite above runs before install and skips node_modules.
+    # The published embedder still defaults to the staging host, and webpack
+    # bundles that string. Rewrite installed @xrnavigation packages after the
+    # client postinstall, which is the install that actually remains.
+    - name: Rewrite installed package URLs for production
+      run: python "$SCRIPTS_DIR/rewrite-url.py" "ArcGIS/client/your-extensions/widgets/audiom/node_modules" --include-node-modules
+
     # Developer Edition 1.18+ emits the downloadable widget, including lazy
     # import() chunks, with build:for-download. Older releases keep build:prod.
     # build:for-download writes dist-download. Older build:prod writes dist
