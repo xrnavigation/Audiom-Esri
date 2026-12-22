@@ -113,6 +113,8 @@ export interface SnapshotLayer {
     outSpatialReference?: { wkid: number }
     geometry?: unknown
     spatialRelationship?: string
+    /** Map time filter. Copied from the layer so the count matches the embed. */
+    timeExtent?: { start?: Date | null, end?: Date | null } | null
     num?: number
     start?: number
     resultOffset?: number
@@ -144,6 +146,8 @@ export interface SnapshotLayer {
   url?: string
   /** The map's own feature filter. A floor picker is rewritten, not hardcoded. */
   definitionExpression?: string | null
+  /** Map time filter. The embed counts only features inside it. */
+  timeExtent?: { start?: Date | null, end?: Date | null } | null
   /** Esri floor-aware layers name the floor field here. */
   floorInfo?: { field?: string } | null
   /** Floor catalog. The rules file excludes Level; this layer has no use type. */
@@ -961,14 +965,18 @@ async function queryLayerFeatures (
 }
 
 /** Whole-layer count. A cleared floor clause counts the building. A census
- * filter such as State = 'Hawaii' stays, or the national count stalls the tiles. */
+ * filter such as State = 'Hawaii' stays, or the national count stalls the tiles.
+ * The legend shows this number, not the neighborhood page. */
 async function countServiceFeatures (layer: SnapshotLayer): Promise<number | undefined> {
   if (typeof layer.queryFeatureCount !== 'function' || typeof layer.createQuery !== 'function') return undefined
   try {
     const query = layer.createQuery()
     if (!query.where) query.where = '1=1'
     query.geometry = null
+    query.spatialRelationship = undefined
     query.returnGeometry = false
+    const timeExtent = layer.timeExtent
+    if (timeExtent && (timeExtent.start || timeExtent.end)) query.timeExtent = timeExtent
     const result = await layer.queryFeatureCount(query)
     const count = typeof result === 'number' ? result : result?.count
     return typeof count === 'number' && Number.isFinite(count) ? count : undefined

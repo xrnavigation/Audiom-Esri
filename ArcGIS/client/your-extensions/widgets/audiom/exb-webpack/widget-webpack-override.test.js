@@ -55,6 +55,11 @@ async function main () {
     'runtime 0.3.4 imports detectStatisticFields from the layerloader stand-in')
   assert.strictEqual(alias['react/jsx-runtime'], path.resolve(__dirname, '../../../../webpack/host-jsx-runtime.js'))
   assert.strictEqual(alias['audiom-front-end/runtime/exbEntry'], undefined, 'no Front-End entry is compiled')
+  assert.ok(config.snapshot.unmanagedPaths.some((pattern) =>
+    pattern.test('widgets/audiom/node_modules/@xrnavigation/audiom-runtime/dist/in-process.js')
+  ), 'a runtime package rebuild must invalidate the widget watch')
+  assert.strictEqual(alias['node-fetch'], path.join(__dirname, 'browser-fetch.js'))
+  assert.strictEqual(await externalFor(config, 'node:zlib'), 'var {}')
 
   assert.strictEqual(await externalFor(config, 'react'), 'system jimu-core/react')
   assert.strictEqual(await externalFor(config, 'react-dom/client'), 'system jimu-core/react-dom',

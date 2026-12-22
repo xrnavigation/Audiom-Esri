@@ -1,0 +1,6 @@
+{
+	"id": "runtime-package-watch",
+	"category": "Fixed",
+	"summary": "A rebuilt Audiom runtime package is picked up by the Experience Builder watch.",
+	"details": "Webpack treats node_modules as unchanged, so a local runtime rebuild never reached the running widget. The runtime package is now watched, and the OSM loader's node-fetch import is replaced with the page fetch so that compile can finish."
+}

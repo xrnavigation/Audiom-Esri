@@ -1538,6 +1538,51 @@ describe('map snapshot', () => {
     expect((pageGeometry?.xmax || 0) - (pageGeometry?.xmin || 0)).toBeLessThan(3)
     expect(snapshot.coverage).not.toBe('layer')
     expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['SDZ001'])
+    expect(snapshot.sources.find((source) => source.id === 'zones')?.recordCount).toBe(4157)
+  })
+
+  it('counts the service, including its time extent, not the neighborhood page', async () => {
+    const timeExtent = { start: new Date('2026-01-01T00:00:00Z'), end: null }
+    let counted: { geometry?: unknown, timeExtent?: unknown } | undefined
+    const events = {
+      id: 'events',
+      title: 'Events Ordered by Size and Severity',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'Event',
+      timeExtent,
+      fullExtent: {
+        xmin: -14000000,
+        ymin: 2700000,
+        xmax: -7400000,
+        ymax: 6500000,
+        spatialReference: { wkid: 102100 }
+      },
+      createQuery () { return { where: '1=1' } },
+      queryFeatureCount (query: { geometry?: unknown, timeExtent?: unknown }) {
+        counted = query
+        return Promise.resolve(76)
+      },
+      queryFeatures () {
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 1, Event: 'Flood Warning' },
+            geometry: { rings: [[[-102.4, 45.1], [-102.2, 45.1], [-102.2, 45.2], [-102.4, 45.1]]] }
+          }]
+        })
+      }
+    }
+    const snapshot = await snapshotFeaturesFromMapView({
+      view: { extent: { xmin: -125, ymin: 24, xmax: -66, ymax: 49 } },
+      map: { allLayers: { forEach (fn) { fn(events) } } }
+    }, 'map-1', undefined, undefined, { longitude: -102.3, latitude: 45.13 }, undefined, 8046.72)
+
+    expect(records(snapshot)).toHaveLength(1)
+    expect(snapshot.sources.find((source) => source.id === 'events')?.recordCount).toBe(76)
+    expect(counted?.geometry).toBeNull()
+    expect(counted?.timeExtent).toBe(timeExtent)
   })
 
   it('still pages a city whole when its extent is local, including a state-plane extent', async () => {

@@ -20,6 +20,7 @@ const widgetModules = path.join(WIDGET_ROOT, 'node_modules')
 const hostJsxRuntime = path.join(__dirname, 'host-jsx-runtime.js')
 // Resolved beside its source so its own imports find the widget's packages.
 const layerloaderRules = path.join(WIDGET_ROOT, 'exb-webpack', 'layerloader-rules.js')
+const browserFetch = path.join(WIDGET_ROOT, 'exb-webpack', 'browser-fetch.js')
 // The widget and everything it installs. Plain CSS in the runtime package is
 // already compiled into its modules, so no stylesheet rule is needed here.
 const WIDGET_CODE = /widgets[\\/]audiom[\\/].+\.[cm]?[jt]sx?$/
@@ -144,7 +145,19 @@ function aliasAudiomRuntime (config) {
   // stops there instead of using the hoisted package, then fails opening a
   // nested @turf/meta that was never installed.
   widgetPackage(aliases, '@turf', '@turf')
+  // The OSM loader requires node-fetch, which imports node: schemes this
+  // webpack cannot read. The page already has fetch.
+  aliases['node-fetch'] = browserFetch
+  aliases['node-fetch$'] = browserFetch
   config.resolve.alias = Object.assign({}, config.resolve.alias, aliases)
+  // node_modules is immutable during watch. The runtime is a local package,
+  // so a rebuild of its dist must invalidate this compilation.
+  config.snapshot = config.snapshot || {}
+  const unmanaged = Array.isArray(config.snapshot.unmanagedPaths)
+    ? config.snapshot.unmanagedPaths.slice()
+    : []
+  unmanaged.push(/[\\/]@xrnavigation[\\/]audiom-runtime[\\/]/)
+  config.snapshot.unmanagedPaths = unmanaged
   const extensions = config.resolve.extensions || []
   if (!extensions.includes('.ts')) {
     config.resolve.extensions = ['.ts', '.tsx'].concat(extensions)
@@ -168,6 +181,9 @@ function aliasAudiomRuntime (config) {
       const request = ctx && ctx.request
       if (request === 'hls.js' || request === 'maplibre-gl' || request === 'next' || request === 'next/router') {
         return callback(null, 'commonjs ' + request)
+      }
+      if (typeof request === 'string' && request.startsWith('node:')) {
+        return callback(null, 'var {}')
       }
       if (request === 'react/jsx-runtime' || request === 'react/jsx-dev-runtime' ||
           request === 'react/jsx-runtime.js' || request === 'react/jsx-dev-runtime.js') {
