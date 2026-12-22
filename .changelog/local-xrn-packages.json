@@ -1,0 +1,5 @@
+{
+	"id": "local-xrn-packages",
+	"kind": "internal",
+	"reason": "Adds utils/xrn_packages.py so the widget can be pointed at the local embedder and runtime checkouts, then back at the published packages. The widget is unchanged unless someone runs it."
+}
