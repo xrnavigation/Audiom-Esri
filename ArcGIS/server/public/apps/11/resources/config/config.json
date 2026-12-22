@@ -20,8 +20,8 @@
           "type": "WIDGET",
           "widgetId": "widget_1",
           "bbox": {
-            "left": "0%",
-            "right": "0%",
+            "left": "0.0%",
+            "right": "0.0%",
             "top": "0%",
             "bottom": "0%",
             "width": "100%",
@@ -46,7 +46,7 @@
       ]
     }
   },
-  "exbVersion": "1.20.0",
+  "exbVersion": "1.21.0",
   "mainSizeMode": "LARGE",
   "theme": "themes/master/",
   "forBuilderAttributes": {
@@ -56,7 +56,7 @@
   "widgets": {
     "widget_1": {
       "uri": "widgets/audiom/",
-      "version": "1.2.0",
+      "version": "1.2.3",
       "label": "Audiom",
       "config": {
         "existingMapId": "widget_1",
@@ -73,6 +73,16 @@
             "source": "19c0747361e-layer-7",
             "sourceUrl": "https://services.arcgis.com/P3ePLMYs2RVChkJx/ArcGIS/rest/services/ACS_Population_by_Race_and_Hispanic_Origin_Boundaries/FeatureServer/2",
             "enabled": true,
+            "filters": [
+              {
+                "expression": "State = 'Hawaii'",
+                "mapExpression": "State = 'Hawaii'",
+                "filterType": "where",
+                "mapFilterType": "where",
+                "locked": true,
+                "fromMap": true
+              }
+            ],
             "mapType": "heatmap",
             "rulesFileUrl": "/rules/census.json"
           },
@@ -81,6 +91,16 @@
             "source": "19c0747361e-layer-8",
             "sourceUrl": "https://services.arcgis.com/P3ePLMYs2RVChkJx/ArcGIS/rest/services/ACS_Population_by_Race_and_Hispanic_Origin_Boundaries/FeatureServer/1",
             "enabled": false,
+            "filters": [
+              {
+                "expression": "State = 'Hawaii'",
+                "mapExpression": "State = 'Hawaii'",
+                "filterType": "where",
+                "mapFilterType": "where",
+                "locked": true,
+                "fromMap": true
+              }
+            ],
             "mapType": "heatmap",
             "rulesFileUrl": "/rules/census.json"
           },
@@ -89,6 +109,16 @@
             "source": "19c0747361f-layer-9",
             "sourceUrl": "https://services.arcgis.com/P3ePLMYs2RVChkJx/ArcGIS/rest/services/ACS_Population_by_Race_and_Hispanic_Origin_Boundaries/FeatureServer/0",
             "enabled": false,
+            "filters": [
+              {
+                "expression": "NAME = 'Hawaii'",
+                "mapExpression": "NAME = 'Hawaii'",
+                "filterType": "where",
+                "mapFilterType": "where",
+                "locked": true,
+                "fromMap": true
+              }
+            ],
             "mapType": "heatmap",
             "rulesFileUrl": "/rules/census.json"
           }
@@ -129,7 +159,7 @@
   "attributes": {
     "portalUrl": "https://xrnavigation.maps.arcgis.com"
   },
-  "timestamp": 1794626480097,
+  "timestamp": 1797973481319,
   "sharedThemeVariables": null,
   "mainLocale": "en",
   "dataSources": {

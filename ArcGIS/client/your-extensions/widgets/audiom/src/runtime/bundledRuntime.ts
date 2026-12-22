@@ -473,6 +473,39 @@ export function bundledStatus (
 }
 
 /**
+ * Flip the operational draw order and keep it there. The web map draws its
+ * first layer on top; this puts that layer on the bottom so the stack can be
+ * compared with the embed. Avatar and label layers stay above it.
+ */
+function reverseOperationalDrawOrder (jimuMapView: SnapshotMapView | undefined): void {
+  const map = labelMap(jimuMapView) as (LabelDrawMap & {
+    __audiomOriginalDrawOrder?: string[]
+  }) | undefined
+  const layers = map?.layers
+  if (!map || !layers?.forEach || !layers.reorder) return
+  const indexOf = (layers as { indexOf?: (layer: unknown) => number }).indexOf
+  if (!indexOf) return
+  const operational: LabelDrawLayer[] = []
+  layers.forEach((layer) => {
+    if (!layer?.id) return
+    if (layer.id === AUDIOM_AVATAR_LAYER_ID || layer.id === AUDIOM_LABEL_LAYER_ID) return
+    if (layer.type === 'tile' || layer.type === 'vector-tile' || layer.type === 'web-tile') return
+    operational.push(layer)
+  })
+  if (operational.length < 2) return
+  if (!map.__audiomOriginalDrawOrder) {
+    map.__audiomOriginalDrawOrder = operational.map((layer) => layer.id as string)
+  }
+  const desired = [...map.__audiomOriginalDrawOrder].reverse()
+  const start = indexOf.call(layers, operational[0])
+  if (start < 0) return
+  desired.forEach((id, offset) => {
+    const layer = operational.find((item) => item.id === id)
+    if (layer) layers.reorder?.(layer, start + offset)
+  })
+}
+
+/**
  * Paint Audiom fill, stroke, width, opacity, dash, and pattern onto layers
  * already on the Esri map, and the room-name text the embed draws on top.
  * Names are text graphics. Esri's labeling engine did not draw them.
@@ -494,6 +527,7 @@ export async function paintAudiomStyles (
 ): Promise<void> {
   const layers = jimuMapView?.view?.map?.allLayers || jimuMapView?.map?.allLayers
   if (!layers || !snapshot) return
+  reverseOperationalDrawOrder(jimuMapView)
   // Before any await. A legend eye must not wait on a symbol reload, or the
   // web map's statistic renderer draws for a frame. A class-breaks hold on a
   // filtered choropleth is the blank map: do not put that paint back.
@@ -735,6 +769,7 @@ function rememberLegendNames (
 
 interface LabelDrawLayer {
   id?: string
+  type?: string
   visible?: boolean
   removeAll?: () => void
   add?: (graphic: unknown) => void
