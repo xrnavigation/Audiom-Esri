@@ -1,7 +1,7 @@
 import type { HostRecord, SourceSnapshot } from '@xrnavigation/audiom-runtime/contract'
 import { MapType } from '@xrnavigation/audiom-embedder/dist/AudiomSource'
 import { isDataSourceLayerType, isRasterLayerType } from '../utils/mapEnums'
-import { DISPLAY_NAME_FIELDS } from './featureFields'
+import { DISPLAY_NAME_FIELDS, placeName, plainAttributes, queryFields } from './featureFields'
 import { graphicName, loadMapModules } from './esriMapSurface'
 import { applyConfiguredRules, rulesUrlForLayer } from './rulesStyle'
 import { isWebMercatorWkid, webMercatorToLonLat, Wkid } from './spatialReference'
@@ -907,7 +907,9 @@ async function queryLayerFeatures (
       : undefined
     const query = layer.createQuery()
     query.returnGeometry = true
-    query.outFields = ['*']
+    // Every published column, never a guessed one. Event on a Name layer
+    // rejects the query, and the step then has nothing to say.
+    query.outFields = queryFields(layer, 'all')
     query.where = indoor ? '1=1' : (query.where || '1=1')
     // Audiom stores longitude and latitude. A web map in Web Mercator
     // otherwise returns meters, which the ENU projection rejects.
@@ -950,17 +952,52 @@ async function queryLayerFeatures (
     )
     // The tract under the indicator must be in the snapshot or the step says Empty Space.
     const standing = await featuresAtIndicator(layer, indicator)
-    copy.features = await geographicFeatures(layer, mergeFeatures(page, standing))
+    const standingKeys = new Set(standing.map(featureKey))
+    let placed = await geographicFeatures(layer, mergeFeatures(page, standing))
+    // Projection can drop a state outline. The point query already said it is
+    // under the indicator, so the step still has to name it.
+    const placedKeys = new Set(placed.map(featureKey))
+    for (const feature of standing) {
+      if (!placedKeys.has(featureKey(feature))) placed.push(feature)
+    }
+    // A state outline is about 2 MB. Sending it whole drops the source, and
+    // the step says Empty Space on every county that has no smaller polygon.
+    // The piece inside this neighborhood still contains the avatar.
+    if (copy.speechCoverage) {
+      placed = clipFeaturesToExtent(placed, copy.speechCoverage, standingKeys, indicator)
+    }
+    await fillPlaceNames(layer, placed)
+    copy.features = placed
     await attachFieldExtents(layer, copy)
     if (!copy.features.length) {
       // eslint-disable-next-line no-console
       console.error('Audiom layer query returned no features', copy.title || copy.id, copy.type)
     }
   } catch (error) {
-    copy.features = []
+    // The page failed. The place under the indicator can still be named, or
+    // the step says Empty Space for a state that was never stored.
+    copy.features = await placesUnderIndicator(layer, indicator, copy.speechCoverage)
     if (copy.serviceFeatureCount == null) copy.serviceFeatureCount = await countServiceFeatures(layer)
     // eslint-disable-next-line no-console
     console.error('Audiom layer query failed', copy.title || copy.id, error)
+  }
+}
+
+/** The named places under the indicator when the page query did not keep them. */
+async function placesUnderIndicator (
+  layer: SnapshotLayer,
+  indicator: { longitude: number, latitude: number } | undefined,
+  extent: GeographicExtent | undefined
+): Promise<SnapshotFeature[]> {
+  try {
+    const standing = await featuresAtIndicator(layer, indicator)
+    if (!standing.length) return []
+    await fillPlaceNames(layer, standing)
+    return extent
+      ? clipFeaturesToExtent(standing, extent, new Set(standing.map(featureKey)), indicator)
+      : standing
+  } catch {
+    return []
   }
 }
 
@@ -995,7 +1032,7 @@ async function featuresAtIndicator (
     const query = layer.createQuery()
     if (!query.where) query.where = '1=1'
     query.returnGeometry = true
-    query.outFields = ['*']
+    query.outFields = nameOutFields(layer)
     query.geometry = {
       type: 'point',
       x: indicator.longitude,
@@ -1004,9 +1041,21 @@ async function featuresAtIndicator (
     }
     query.spatialRelationship = 'intersects'
     query.outSpatialReference = { wkid: Wkid.Wgs84 }
-    query.num = 5
-    const result = await layer.queryFeatures(query)
-    return result?.features || []
+    // Every polygon under the indicator, not the first page of warnings.
+    // A county with no weather is still a place, and a state is under that.
+    const features: SnapshotFeature[] = []
+    let start = 0
+    const page = 50
+    for (;;) {
+      query.start = start
+      query.num = page
+      const result = await layer.queryFeatures(query)
+      const batch = result?.features || []
+      features.push(...batch)
+      if (!batch.length || (!result?.exceededTransferLimit && batch.length < page) || start > 500) break
+      start += batch.length
+    }
+    return features
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Audiom indicator query failed', layer.title || layer.id, error)
@@ -1025,6 +1074,147 @@ function featureKey (feature: SnapshotFeature): string {
   const attributes = feature.attributes || {}
   const id = attributes.OBJECTID ?? attributes.objectid ?? attributes.FID ?? attributes.fid
   return id == null ? JSON.stringify(feature.geometry || {}) : String(id)
+}
+
+type ClipPoint = [number, number]
+
+/** Keep the part of a wide outline that covers this neighborhood. */
+function clipFeaturesToExtent (
+  features: SnapshotFeature[],
+  extent: GeographicExtent,
+  standing: ReadonlySet<string>,
+  indicator?: { longitude: number, latitude: number }
+): SnapshotFeature[] {
+  const kept: SnapshotFeature[] = []
+  for (const feature of features) {
+    const rings = feature.geometry?.rings
+    const clipped = (rings || [])
+      .map((ring) => clipRing(ring.map((point) => [point[0], point[1]] as ClipPoint), extent))
+      .filter((ring) => ring.length >= 4)
+    const covers = indicator
+      ? clipped.some((ring) => pointInRing([indicator.longitude, indicator.latitude], ring))
+      : clipped.length > 0
+    if (clipped.length && (covers || !standing.has(featureKey(feature)))) {
+      kept.push({ ...feature, geometry: { ...feature.geometry, rings: clipped } })
+      continue
+    }
+    // The service said this feature is under the indicator. A ring that did
+    // not survive the clip still has to name that place.
+    if (!standing.has(featureKey(feature))) continue
+    kept.push({ ...feature, geometry: coverageRing(extent) })
+  }
+  return kept
+}
+
+function coverageRing (extent: GeographicExtent): NonNullable<SnapshotFeature['geometry']> {
+  return {
+    rings: [[
+      [extent.west, extent.south],
+      [extent.east, extent.south],
+      [extent.east, extent.north],
+      [extent.west, extent.north],
+      [extent.west, extent.south]
+    ]]
+  }
+}
+
+/** The display field, and only columns this layer publishes. */
+function nameOutFields (layer: SnapshotLayer): string[] {
+  const fields = queryFields(layer, 'names').filter((field) => field !== '*')
+  return fields.length ? fields : ['*']
+}
+
+/**
+ * A page can come back without the column the step speaks. Ask for that
+ * column by object id and copy it onto the feature before it is named.
+ */
+async function fillPlaceNames (layer: SnapshotLayer, features: SnapshotFeature[]): Promise<void> {
+  if (typeof layer.queryFeatures !== 'function') return
+  const oidField = layer.objectIdField || 'OBJECTID'
+  const missing = features.filter((feature) => !placeName(plainAttributes(feature.attributes), layer))
+  const ids = missing
+    .map((feature) => plainAttributes(feature.attributes)[oidField])
+    .filter((id): id is string | number => id != null)
+  if (!ids.length) return
+  try {
+    const result = await layer.queryFeatures({
+      objectIds: ids.slice(0, 200),
+      outFields: nameOutFields(layer),
+      returnGeometry: false
+    })
+    const byId = new Map<string, Record<string, unknown>>()
+    for (const feature of result?.features || []) {
+      const attributes = plainAttributes(feature.attributes)
+      const id = attributes[oidField]
+      if (id != null) byId.set(String(id), attributes)
+    }
+    for (const feature of missing) {
+      const id = plainAttributes(feature.attributes)[oidField]
+      const attributes = id == null ? undefined : byId.get(String(id))
+      if (!attributes) continue
+      feature.attributes = { ...plainAttributes(feature.attributes), ...attributes }
+    }
+  } catch {
+    // The page's own columns still name the feature when this query is refused.
+  }
+}
+
+function clipRing (ring: ClipPoint[], extent: GeographicExtent): ClipPoint[] {
+  const bounds: Array<{ inside: (point: ClipPoint) => boolean, cross: (from: ClipPoint, to: ClipPoint) => ClipPoint }> = [
+    {
+      inside: (point) => point[0] >= extent.west,
+      cross: (from, to) => {
+        const t = (extent.west - from[0]) / (to[0] - from[0])
+        return [extent.west, from[1] + t * (to[1] - from[1])]
+      }
+    },
+    {
+      inside: (point) => point[0] <= extent.east,
+      cross: (from, to) => {
+        const t = (extent.east - from[0]) / (to[0] - from[0])
+        return [extent.east, from[1] + t * (to[1] - from[1])]
+      }
+    },
+    {
+      inside: (point) => point[1] >= extent.south,
+      cross: (from, to) => {
+        const t = (extent.south - from[1]) / (to[1] - from[1])
+        return [from[0] + t * (to[0] - from[0]), extent.south]
+      }
+    },
+    {
+      inside: (point) => point[1] <= extent.north,
+      cross: (from, to) => {
+        const t = (extent.north - from[1]) / (to[1] - from[1])
+        return [from[0] + t * (to[0] - from[0]), extent.north]
+      }
+    }
+  ]
+  let output = ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]
+    ? ring.slice(0, -1)
+    : ring.slice()
+  for (const edge of bounds) {
+    if (!output.length) return []
+    const input = output
+    output = []
+    let previous = input[input.length - 1]
+    for (const current of input) {
+      const currentInside = edge.inside(current)
+      const previousInside = edge.inside(previous)
+      if (currentInside) {
+        if (!previousInside) output.push(edge.cross(previous, current))
+        output.push(current)
+      } else if (previousInside) {
+        output.push(edge.cross(previous, current))
+      }
+      previous = current
+    }
+  }
+  if (output.length < 3) return []
+  const first = output[0]
+  const last = output[output.length - 1]
+  if (first[0] !== last[0] || first[1] !== last[1]) output.push([first[0], first[1]])
+  return output
 }
 
 function eachField (
@@ -1490,7 +1680,8 @@ function recordFields (
   feature: SnapshotFeature,
   hasRules: boolean
 ): Omit<HostRecord, 'geometry'> {
-  const attributes = feature.attributes || {}
+  const attributes = plainAttributes(feature.attributes)
+  feature.attributes = attributes
   const objectId = layer.objectIdField ? attributes[layer.objectIdField] : attributes.OBJECTID ?? attributes.objectid
   const recordId = objectId != null ? String(objectId) : `${layerId}-${recordsFallbackId(feature)}`
   const fieldTypes = new Map((contractFields(layer.fields) || []).map((field) => [field.name, field.type]))
@@ -1510,15 +1701,10 @@ function recordFields (
     if (category) styled.ruleType = category
   }
   if (!ruled || !styled.name) {
-    const label = graphicName({
-      attributes,
-      layer: {
-        title: layer.title,
-        displayField: layer.displayField,
-        objectIdField: layer.objectIdField,
-        popupTemplate: layer.popupTemplate
-      }
-    }) ?? featureLabel(attributes, layer)
+    // The display field is the place. A popup title that did not resolve is
+    // the layer name ("US States and Territories:") and must not replace it.
+    // A title that does resolve ({OWNER}) is still the plot when no name column exists.
+    const label = placeName(attributes, layer) ?? graphicName({ attributes, layer }) ?? featureLabel(attributes, layer)
     if (label) styled.name = label
   }
   // The floor catalog covers every room. The rules file excludes Level, and

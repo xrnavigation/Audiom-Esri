@@ -11,10 +11,10 @@ import {
 } from '@xrnavigation/audiom-runtime/in-process'
 import { labelStyle } from '@xrnavigation/audiom-runtime/labels'
 import { AUDIOM_LABEL_LAYER_ID, labelsForFeatures, labelSymbolPaint, queriedLabelsMatchLevel, thinLabels, type LabelFeature, type LabelGraphicSpec, type ScreenLabel } from './audiomLabels'
-import { applyAudiomLabels, applyAudiomSymbols, restoreAudiomLabels, restoreAudiomSymbols, VectorStyleMode, type LabelLayer, type SymbolLayer, type SymbolModules } from './audiomSymbols'
+import { applyAudiomLabels, applyAudiomSymbols, holdAudiomRenderer, paintSignature, presentationField, rememberAudiomRenderer, restoreAudiomLabels, restoreAudiomSymbols, VectorStyleMode, type LabelLayer, type PresentationCatalog, type SymbolLayer, type SymbolModules } from './audiomSymbols'
 import { FALLBACK_LAYER_SOURCE_ID, hitRecord, type CatalogSource, type MapSnapshot, type SnapshotLayer, type SnapshotMapTypeHint, type SnapshotMapView } from './mapSnapshot'
 import { AUDIOM_AVATAR_LAYER_ID } from './chrome'
-import { showAvatar, type FeatureClickPoint, type MountedMapSurface } from './esriMapSurface'
+import { namesAtPoint, showAvatar, type FeatureClickPoint, type MountedMapSurface } from './esriMapSurface'
 import { lonLatToWebMercator, Wkid } from './spatialReference'
 import { loadRulesFile } from './rulesStyle'
 import type { ReportedAvatar } from './reportedAvatar'
@@ -128,6 +128,11 @@ export interface BundledRuntimeHandle {
   place: (longitude: number, latitude: number) => Promise<void>
   /** Resume audio. Call it inside the user's key press or click. */
   resumeAudio: () => Promise<boolean>
+  /**
+   * Say the places the map names at this point. A legend eye calls this
+   * after the layer is hidden, so speech matches the tooltip.
+   */
+  speakPlaces: (longitude: number, latitude: number) => Promise<void>
   describePoint: (longitude: number, latitude: number) => Promise<PointFeature[]>
   /**
    * The record the map hit-tested under the avatar at this point. The runtime
@@ -281,6 +286,14 @@ export function startBundledRuntime (options: BundledRuntimeOptions): BundledRun
     return await loadRulesFile(rulesRef.url) as Awaited<ReturnType<InProcessRuntimeConfig['resolveRules']>>
   }
   handle.runtime = stampProgramBuild(createInProcessRuntime({
+    // The tooltip asks each visible layer. Speech must use that answer:
+    // the snapshot under the avatar is empty on a wide map, so a step said
+    // Empty Space while the tooltip named the county.
+    placeNames: async (position) => {
+      const view = drawnSurface?.view
+      if (!view?.map) throw new Error('The map is not ready to name this step')
+      return namesAtPoint(view, position[0], position[1])
+    },
     sessionId,
     container: options.container,
     // LngLat is a branded [lng, lat] tuple; the brand has no runtime form.
@@ -332,6 +345,8 @@ export function startBundledRuntime (options: BundledRuntimeOptions): BundledRun
     }))
     return result.payload.status === 'moved'
   }
+  handle.speakPlaces = (longitude, latitude) =>
+    handle.runtime.speakPlaces([longitude, latitude])
   handle.place = async (longitude, latitude) => {
     await handle.runtime.restoreAvatar(message({
       position: [longitude, latitude],
@@ -461,7 +476,10 @@ export function bundledStatus (
  * Paint Audiom fill, stroke, width, opacity, dash, and pattern onto layers
  * already on the Esri map, and the room-name text the embed draws on top.
  * Names are text graphics. Esri's labeling engine did not draw them.
- * No-op when the map has no styled features or the symbol modules are absent.
+ * Travel and indoor with no stamped styles get the embed's category colors
+ * and patterns. Heatmap still paints its statistic. A filtered host
+ * choropleth is left alone.
+ * No-op when the symbol modules are absent.
  * Host renderers are saved and restored on unmount.
  */
 export async function paintAudiomStyles (
@@ -476,6 +494,9 @@ export async function paintAudiomStyles (
 ): Promise<void> {
   const layers = jimuMapView?.view?.map?.allLayers || jimuMapView?.map?.allLayers
   if (!layers || !snapshot) return
+  // Before any await. A legend eye must not wait on a symbol reload, or the
+  // web map's statistic renderer draws for a frame.
+  layers.forEach((layer) => holdAudiomRenderer(layer as SymbolLayer))
   const queried = snapshot.queriedLayers || []
   const specs: LabelGraphicSpec[] = []
   layers.forEach((layer) => {
@@ -562,6 +583,38 @@ export async function paintAudiomStyles (
   }
   // Do not restore before painting. Restoring assigns the host renderer
   // back, which is the flash of the original Esri colors. Unmount restores.
+  const catalogs = new Map<string, PresentationCatalog>()
+  const paintableLayers: SymbolLayer[] = []
+  layers.forEach((layer) => paintableLayers.push(layer as SymbolLayer))
+  await Promise.all(paintableLayers.map(async (layer) => {
+    const sourceId = layer.id || layer.title || FALLBACK_LAYER_SOURCE_ID
+    const match = queried.find((item) => (item.id || item.title || FALLBACK_LAYER_SOURCE_ID) === sourceId)
+    if (layer.visible === false || !match?.features?.length) return
+    const source = snapshot.sources.find((item) =>
+      item.id === sourceId || item.id === layer.id || item.name === layer.title
+    )
+    const layerType = source?.mapType || mapType
+    if (layerType === 'heatmap' || match.rulesRef) return
+    const sample = match.features[0]?.attributes || {}
+    const field = presentationField(layer, sample) || presentationField(layer, {})
+    if (!field) return
+    const where = layer.definitionExpression || ''
+    const cached = layer.__audiomPresentationCatalog
+    const signature = paintSignature(mode, layerType, Boolean(match.rulesRef), cached)
+    // A loaded paint must not query again. The query refreshes the layer and
+    // the web map renderer shows until the new symbols load.
+    if (layer.__audiomPaintSignature === signature && layer.__audiomRenderer) {
+      holdAudiomRenderer(layer)
+      if (cached) catalogs.set(sourceId, cached)
+      return
+    }
+    const values = cached && cached.field === field && cached.where === where
+      ? cached.values
+      : await distinctFieldValues(layer, field)
+    if (!values.length) return
+    layer.__audiomPresentationCatalog = { field, where, values }
+    catalogs.set(sourceId, { field, values })
+  }))
   layers.forEach((layer) => {
     const sourceId = layer.id || layer.title || FALLBACK_LAYER_SOURCE_ID
     const match = queried.find((item) => (item.id || item.title || FALLBACK_LAYER_SOURCE_ID) === sourceId)
@@ -578,11 +631,99 @@ export async function paintAudiomStyles (
     )
     const layerType = source?.mapType || mapType
     const rulesApplied = Boolean(matched?.rulesRef)
-    applyAudiomSymbols(
-      paintable, modules, features, mode, field, extents, paletteIndex, layerType, rulesApplied
-    )
+    const catalog = catalogs.get(sourceId) || paintable.__audiomPresentationCatalog
+    const signature = paintSignature(mode, layerType, rulesApplied, catalog)
+    if (paintable.__audiomPaintSignature === signature && paintable.__audiomRenderer) {
+      holdAudiomRenderer(paintable)
+    } else if (applyAudiomSymbols(
+      paintable, modules, features, mode, field, extents, paletteIndex, layerType, rulesApplied,
+      '', catalog
+    )) {
+      rememberAudiomRenderer(paintable, signature)
+    }
+    rememberLegendNames(snapshot, source, catalog)
   })
   await labels
+}
+
+interface DistinctQuery {
+  where?: string
+  outFields?: string[]
+  returnGeometry?: boolean
+  returnDistinctValues?: boolean
+  start?: number
+  resultOffset?: number
+  num?: number
+}
+
+interface DistinctLayer {
+  definitionExpression?: string | null
+  createQuery?: () => DistinctQuery
+  queryFeatures?: (query: DistinctQuery) => Promise<{
+    features?: Array<{ attributes?: Record<string, unknown> }>
+    exceededTransferLimit?: boolean
+  }>
+}
+
+/** Every value of the column the embed colors, not only the neighborhood page. */
+async function distinctFieldValues (layer: SymbolLayer, field: string): Promise<string[]> {
+  const queryable = layer as DistinctLayer
+  if (typeof queryable.queryFeatures !== 'function' || typeof queryable.createQuery !== 'function') return []
+  const values = new Set<string>()
+  let start = 0
+  const page = 2000
+  try {
+    for (;;) {
+      const query = queryable.createQuery()
+      query.where = queryable.definitionExpression || query.where || '1=1'
+      query.outFields = [field]
+      query.returnGeometry = false
+      query.returnDistinctValues = false
+      query.start = start
+      query.resultOffset = start
+      query.num = page
+      const result = await queryable.queryFeatures(query)
+      const features = result.features || []
+      const before = values.size
+      for (const feature of features) {
+        const value = feature.attributes?.[field]
+        if (typeof value === 'string' && value.trim()) values.add(value.trim())
+      }
+      if (
+        !features.length ||
+        values.size === before ||
+        (!result.exceededTransferLimit && features.length < page) ||
+        start > 20000
+      ) break
+      start += features.length
+    }
+  } catch {
+    return []
+  }
+  return [...values]
+}
+
+/** Names the style legend lists. A second paint must not append them again. */
+function rememberLegendNames (
+  snapshot: MapSnapshot,
+  source: { id?: string, records?: HostRecord[] } | undefined,
+  catalog: PresentationCatalog | undefined
+): void {
+  if (!source?.records || !catalog?.values.length) return
+  if (source.records.some((record) => record.key.recordId.startsWith('legend:'))) return
+  const dataSourceId = source.records[0]?.key.mainDataSourceId || source.id || FALLBACK_LAYER_SOURCE_ID
+  const backing = source.id || FALLBACK_LAYER_SOURCE_ID
+  for (const value of catalog.values) {
+    source.records.push({
+      key: {
+        mainDataSourceId: dataSourceId,
+        backingLayerId: backing,
+        recordId: `legend:${value}`
+      },
+      attributes: { name: value },
+      geometry: null
+    })
+  }
 }
 
 interface LabelDrawLayer {

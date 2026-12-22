@@ -1,6 +1,6 @@
 import { loadArcGISJSAPIModules } from 'jimu-core'
 import { AUDIOM_AVATAR_LAYER_ID, AUDIOM_COMPASS_RADIUS } from './chrome'
-import { DISPLAY_NAME_FIELDS } from './featureFields'
+import { DISPLAY_NAME_FIELDS, isPlaceName, placeName, plainAttributes, queryFields } from './featureFields'
 import type { ReportedAvatar } from './reportedAvatar'
 
 export interface MapSurfaceOptions {
@@ -44,7 +44,21 @@ export interface MapHitGraphic {
     renderer?: { type?: string }
     /** Set only after Audiom replaces the host renderer. Absent on the visual base. */
     __audiomOriginalRenderer?: unknown
-    queryFeatures?: (query: unknown) => Promise<{ features?: Array<{ attributes?: Record<string, unknown> }> }>
+    queryFeatures?: (query: unknown) => Promise<{ features?: Array<{ attributes?: Record<string, unknown>, geometry?: { rings?: number[][][] } }> }>
+    createQuery?: () => {
+      where?: string
+      geometry?: unknown
+      spatialRelationship?: string
+      outFields?: string[]
+      returnGeometry?: boolean
+      outSpatialReference?: { wkid: number }
+      num?: number
+      objectIds?: Array<string | number>
+    }
+    visible?: boolean
+    listMode?: string
+    isBasemap?: boolean
+    type?: string
   }
 }
 
@@ -87,6 +101,7 @@ export interface MountedMapView {
     layers?: { add?: (layer: unknown) => void, remove?: (layer: unknown) => void }
     allLayers?: {
       on?: (eventName: string, handler: () => void) => MapViewHandle
+      forEach?: (fn: (layer: NonNullable<MapHitGraphic['layer']>) => void) => void
     }
     when?: () => Promise<unknown>
   }
@@ -466,15 +481,17 @@ export function renderedGraphic (hit: MapViewHit | null | undefined): MapHitGrap
  */
 export function graphicName (graphic: MapHitGraphic | null | undefined): string | null {
   if (!graphic) return null
-  const title = resolvePopupTitle(graphic)
+  const attributes = plainAttributes(graphic.attributes)
+  const named = placeName(attributes, graphic.layer)
+  if (named) return named
+  const title = resolvePopupTitle({ ...graphic, attributes })
   if (title) return title
-  const attributes = graphic.attributes || {}
   const layer = graphic.layer
   const direct = [layer?.displayField, ...DISPLAY_NAME_FIELDS]
   for (const field of direct) {
     if (!field) continue
     const value = attributes[field]
-    if (typeof value === 'string' && value.trim()) return value.trim()
+    if (typeof value === 'string' && isPlaceName(value, layer)) return value.trim()
   }
   const exclude = new Set([layer?.objectIdField, 'OBJECTID', 'FID', 'OID', 'GlobalID', 'GLOBALID'].filter(Boolean) as string[])
   const keys = Object.keys(attributes)
@@ -485,13 +502,17 @@ export function graphicName (graphic: MapHitGraphic | null | undefined): string 
   const ordered = [/owner/i, /name/i, /label|title/i, /parcel|plot|site|place/i, /tract|block|geoid|zone|ward|district|county|city|town|region|watershed|huc|unit/i, /addr/i]
   for (const pattern of ordered) {
     const key = stringKey(pattern)
-    if (key) return String(attributes[key]).trim()
+    const text = key ? String(attributes[key]).trim() : ''
+    if (text && isPlaceName(text, layer)) return text
   }
   const firstString = keys.find((key) =>
     !exclude.has(key) && typeof attributes[key] === 'string' &&
     (attributes[key] as string).trim() && !/^(fill|stroke|audiom)/i.test(key)
   )
-  if (firstString) return String(attributes[firstString]).trim()
+  if (firstString) {
+    const text = String(attributes[firstString]).trim()
+    if (isPlaceName(text, layer)) return text
+  }
   return null
 }
 
@@ -510,18 +531,18 @@ export function resolvePopupTitle (graphic: MapHitGraphic | null | undefined): s
     return value == null ? '' : String(value)
   }).trim()
   if (!resolved || resolved.includes('{')) return null
-  // Indoors popups are "Levels: {NAME}". The layer title is not the place.
-  return withoutLayerPrefix(resolved, graphic.layer?.title)
+  // An empty field leaves "US States and Territories:" — that is not a state.
+  const stripped = withoutLayerPrefix(resolved, graphic.layer?.title)
+  return stripped && isPlaceName(stripped, graphic.layer) ? stripped : null
 }
 
 function withoutLayerPrefix (title: string, layerTitle?: string): string {
   const prefix = layerTitle?.trim()
   if (!prefix) return title
   const lead = `${prefix}:`
-  if (title.length <= lead.length) return title
+  if (title.length <= lead.length) return ''
   if (title.slice(0, lead.length).toLowerCase() !== lead.toLowerCase()) return title
-  const rest = title.slice(lead.length).trim()
-  return rest || title
+  return title.slice(lead.length).trim()
 }
 
 function useTypeOf (attributes?: Record<string, unknown> | null): string {
@@ -579,7 +600,11 @@ export async function featureDetails (graphic: MapHitGraphic | null | undefined)
   const oid = oidField && attributes ? attributes[oidField] : undefined
   if (typeof layer?.queryFeatures === 'function' && oid != null) {
     try {
-      const result = await layer.queryFeatures({ objectIds: [oid], outFields: ['*'], returnGeometry: false })
+      const result = await layer.queryFeatures({
+        objectIds: [oid],
+        outFields: queryFields(layer, 'all'),
+        returnGeometry: false
+      })
       const queried = result?.features?.[0]?.attributes
       if (queried) attributes = queried
     } catch {
@@ -587,6 +612,95 @@ export async function featureDetails (graphic: MapHitGraphic | null | undefined)
     }
   }
   return { name: graphicName({ ...graphic, attributes: attributes ?? undefined }), attributes }
+}
+
+/** Fields a place name is read from. Only columns this layer publishes. */
+function nameFields (layer?: MapHitGraphic['layer']): string[] {
+  return queryFields(layer, 'names')
+}
+
+function ringArea (rings: number[][][] | undefined): number {
+  let area = 0
+  for (const ring of rings || []) {
+    if (ring.length < 3) continue
+    let twice = 0
+    for (let index = 0; index < ring.length; index += 1) {
+      const [x1, y1] = ring[index]
+      const [x2, y2] = ring[(index + 1) % ring.length]
+      twice += x1 * y2 - x2 * y1
+    }
+    area += Math.abs(twice) / 2
+  }
+  return area
+}
+
+function isDataLayer (layer: NonNullable<MapHitGraphic['layer']>): boolean {
+  if (layer.visible === false || layer.listMode === 'hide' || layer.isBasemap) return false
+  if (layer.id === 'audiom-avatar') return false
+  if (layer.type && layer.type !== 'feature') return false
+  return typeof layer.queryFeatures === 'function' && typeof layer.createQuery === 'function'
+}
+
+/**
+ * One place name per visible layer under the point, largest first.
+ * The hit graphic often has only the painted field, so each layer is queried
+ * for its display field. A hidden layer is skipped: its eye is off.
+ */
+export async function namesAtPoint (
+  view: MountedMapView | null | undefined,
+  longitude: number,
+  latitude: number
+): Promise<string[]> {
+  const layers: Array<NonNullable<MapHitGraphic['layer']>> = []
+  view?.map?.allLayers?.forEach?.((layer) => {
+    if (isDataLayer(layer)) layers.push(layer)
+  })
+  const found: Array<{ name: string, area: number }> = []
+  const seen = new Set<string>()
+  for (const layer of layers) {
+    try {
+      const query = layer.createQuery?.()
+      if (!query || typeof layer.queryFeatures !== 'function') continue
+      if (!query.where) query.where = '1=1'
+      query.geometry = {
+        type: 'point',
+        x: longitude,
+        y: latitude,
+        spatialReference: { wkid: 4326 }
+      }
+      query.spatialRelationship = 'intersects'
+      query.outFields = nameFields(layer)
+      query.returnGeometry = true
+      query.outSpatialReference = { wkid: 4326 }
+      query.num = 8
+      let result: { features?: Array<{ attributes?: Record<string, unknown>, geometry?: { rings?: number[][][] } }> } | undefined
+      try {
+        result = await layer.queryFeatures(query)
+      } catch {
+        // A catalog that names a column the service rejects must not hide
+        // the state. The display field alone is the place.
+        const displayOnly = [layer.displayField, layer.objectIdField].filter((field): field is string => Boolean(field))
+        if (!displayOnly.length || displayOnly.join('\u0000') === (query.outFields || []).join('\u0000')) continue
+        query.outFields = displayOnly
+        result = await layer.queryFeatures(query)
+      }
+      for (const feature of result?.features || []) {
+        const attributes = plainAttributes(feature.attributes)
+        let name = placeName(attributes, layer)
+        if (!name && attributes[layer.objectIdField || 'OBJECTID'] != null) {
+          const details = await featureDetails({ attributes, layer })
+          name = details.name
+        }
+        if (!name || seen.has(name)) continue
+        seen.add(name)
+        found.push({ name, area: ringArea(feature.geometry?.rings) })
+      }
+    } catch {
+      // A layer that cannot be queried is not a place under the indicator.
+    }
+  }
+  found.sort((left, right) => right.area - left.area)
+  return found.map((item) => item.name)
 }
 
 /** Clicking Audiom's indicator selects it. Any other click opens Audiom content. */

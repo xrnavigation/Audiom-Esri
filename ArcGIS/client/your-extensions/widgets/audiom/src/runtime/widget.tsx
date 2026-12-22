@@ -17,7 +17,7 @@ import { JimuConfig } from '../utils/JimuConfig'
 
 import { bundledStatus, paintAudiomStyles, restoreAudiomStyles, sendFollowHit, startBundledRuntime, type BundledRuntimeHandle, type PointFeature, type RuntimeStyle } from './bundledRuntime'
 import { bundledStatusLine } from './statusLine'
-import { VectorStyleMode } from './audiomSymbols'
+import { holdAudiomRenderer, VectorStyleMode, type SymbolLayer } from './audiomSymbols'
 import { needsSpeechCoverage, snapshotFeaturesFromMapView, stepTarget, type MapSnapshot, type SnapshotMapTypeHint, type SpeechCoverage } from './mapSnapshot'
 import { resolveRulesFileUrl } from './rulesStyle'
 import { bundledSoundpackName, resolveSoundpackFallbackUrl, resolveSoundpackUrl } from './soundpackUrl'
@@ -25,7 +25,7 @@ import { MapType } from '@xrnavigation/audiom-embedder/dist/AudiomSource'
 import { StepSize, StepSizeUnit } from '@xrnavigation/audiom-embedder/dist/StepSize'
 import { MapControls, type MapControlLabels, type MapControlView } from './mapControls'
 import defaultMessages from './translations/default'
-import { guardFloorClicks, onEsriLayerChange, setEsriFloor, setEsriLayerVisible, type EsriFloorView } from './esriLayerSync'
+import { esriLayerSourceId, esriLayersOf, guardFloorClicks, onEsriLayerChange, setEsriFloor, setEsriLayerVisible, type EsriFloorView } from './esriLayerSync'
 import {
   AUDIOM_COMPASS_RADIUS,
   AUDIOM_COMPASS_SIZE,
@@ -38,6 +38,7 @@ import {
   featureScreenPoint,
   dropViewPoint,
   mapPointFromScreen,
+  namesAtPoint,
   readMountedSurface,
   roomUnderHit,
   mountEsriMap,
@@ -96,13 +97,24 @@ function statisticLine (style: RuntimeStyle | null | undefined, point: FeatureCl
   return statisticText(stats?.label || field || '', value)
 }
 
-/** The tooltip lines the audio map gives a point: the first feature's name, then its statistic. */
+/**
+ * One line per place under the point, largest first, then its statistic.
+ * A state, a warning and a zone are three lines, not only the top graphic.
+ */
 function pointLines (features: readonly PointFeature[], withStatistic: boolean): string[] {
-  const feature = features.find((item) => item.name) ?? features[0]
-  if (!feature) return []
-  const lines = feature.name ? [feature.name] : []
-  if (withStatistic && feature.statistic) {
-    lines.push(statisticText(feature.statistic.label || feature.statistic.field, feature.statistic.value))
+  const lines: string[] = []
+  const seen = new Set<string>()
+  for (const feature of features) {
+    const name = feature.name?.trim()
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    lines.push(name)
+  }
+  const statistic = withStatistic
+    ? features.find((feature) => feature.statistic)?.statistic
+    : undefined
+  if (statistic) {
+    lines.push(statisticText(statistic.label || statistic.field, statistic.value))
   }
   return lines
 }
@@ -146,12 +158,13 @@ function bindMapWheel (node: HTMLElement | null): () => void {
 const PAINT_STYLE_MODES = new Set<string>(Object.values(VectorStyleMode))
 
 /**
- * The legend's colours/patterns mode, from onStyleChanged. Default is
- * colors, matching the viewer's SettingsStore, until the runtime reports.
+ * The legend's colours/patterns mode, from onStyleChanged. A travel map
+ * starts with both, matching the embed's Show Patterns and Show Colors.
+ * The runtime report replaces this once the legend has a choice.
  */
 function paintStyleMode (style: RuntimeStyle | null | undefined): VectorStyleMode {
   const mode = style?.styleMode
-  return mode && PAINT_STYLE_MODES.has(mode) ? mode : VectorStyleMode.Colors
+  return mode && PAINT_STYLE_MODES.has(mode) ? mode : VectorStyleMode.Both
 }
 
 /** Object labels default on, matching the viewer's MapStateStore. */
@@ -558,16 +571,49 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
         ? { lines, longitude: point.longitude, latitude: point.latitude }
         : null)
     }
-    if (!bundledHandle) {
-      open(fallback())
-      return
-    }
-    // The rules file's name expression is the tooltip, as the audio map has it.
-    void bundledHandle.describePoint(point.longitude, point.latitude).then((features) => {
-      const lines = pointLines(features, withStatistic)
-      open(lines.length ? lines : fallback())
+    // Each visible layer's own place: the state, the warning, the zone.
+    // A query that asks for a column the layer does not have is rejected, so
+    // only the painted feature was named and the step said Empty Space.
+    void namesAtPoint(mapSurface?.view, point.longitude, point.latitude).then((names) => {
+      if (names.length) {
+        open(names)
+        return
+      }
+      if (!bundledHandle) {
+        open(fallback())
+        return
+      }
+      return bundledHandle.describePoint(point.longitude, point.latitude).then((features) => {
+        const lines = pointLines(features, withStatistic)
+        open(lines.length ? lines : fallback())
+      })
     }, () => { open(fallback()) })
   }
+  const hiddenSourcesKey = (runtimeStyle?.hiddenSources || []).join('\u0000')
+  const hiddenKeySeen = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    const previous = hiddenKeySeen.current
+    hiddenKeySeen.current = hiddenSourcesKey
+    // The first report is the legend opening, not an eye the user moved.
+    if (previous === undefined || previous === hiddenSourcesKey) return
+    const place = featurePopup
+    if (place) {
+      const generation = ++popupGeneration.current
+      // The eye changed. Read the places still visible under the open tooltip.
+      void namesAtPoint(mapSurface?.view, place.longitude, place.latitude).then((names) => {
+        if (generation !== popupGeneration.current) return
+        setFeaturePopup(names.length
+          ? { lines: names, longitude: place.longitude, latitude: place.latitude }
+          : null)
+      }).catch((): void => undefined)
+    }
+    // Speech uses the same query, after the layer's eye has hidden it.
+    // The runtime's own list still says Empty Space for this county.
+    if (avatar) {
+      void bundledHandle?.speakPlaces(avatar.longitude, avatar.latitude).catch((): void => undefined)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hiddenSourcesKey])
   // A move shows the tooltip for where the indicator landed. The runtime
   // speaks the step itself; the painted graphic the hit found goes to it too,
   // so a plot drawn only on this map plays its pitch or step sound.
@@ -836,9 +882,15 @@ function useEsriLegendSync (
     if (!enabled || !view || !styleRef.current) return
     const hidden = new Set(styleRef.current.hiddenSources)
     for (const id of hidden) setEsriLayerVisible(view.map, id, false)
-    // A source the user turned back on is shown again.
+    // A source the user turned back on is shown again. Put the loaded
+    // Audiom renderer back before the layer draws, or the web map's
+    // statistic symbols flash while a new renderer loads.
     for (const id of shownSources.current) {
-      if (!hidden.has(id)) setEsriLayerVisible(view.map, id, true)
+      if (hidden.has(id)) continue
+      for (const layer of esriLayersOf(view.map)) {
+        if (esriLayerSourceId(layer) === id) holdAudiomRenderer(layer as SymbolLayer)
+      }
+      setEsriLayerVisible(view.map, id, true)
     }
     shownSources.current = hidden
   }, [view, hiddenKey, enabled])
@@ -1924,6 +1976,9 @@ function useBundledRuntime (
     }
     next.move = (direction) => enqueueMotion.current(async () => {
       await cover(stepTarget(standing(), direction, moveDistanceRef.current))
+      // The step names the landing itself, from the position it actually
+      // reached. Predicting the point here and handing the phrase in was
+      // skipped by the viewer's own arrow keys, and a miss said Empty Space.
       return move(direction)
     })
     next.drop = (longitude, latitude) => enqueueMotion.current(async () => {
@@ -2013,10 +2068,12 @@ function useBundledRuntime (
       // lists. The first of those is ramp 0 on the first paint and after a
       // statistic change.
       const published = catalogFields(snapshot.queriedLayers)
-      const chosen = published.includes(style?.statistic?.field || '')
-        ? style?.statistic?.field
-        : published[0]
-      // Default is colors, matching the viewer's SettingsStore, not both.
+      // Only a legend that published a statistic paints one. Inventing the
+      // first numeric column flashes that choropleth on a layer toggle.
+      const chosen = style?.statistic?.field && published.includes(style.statistic.field)
+        ? style.statistic.field
+        : undefined
+      // Both until the legend reports. Travel starts with colors and patterns.
       const mode = paintStyleMode(style)
       // The embedded map counts the statistic's place in the dropdown.
       // The first statistic is ramp 0. A property-key index paints another ramp.

@@ -1,4 +1,4 @@
-import { disableNativePopup, featureDetails, graphicIsRendered, graphicName, hitFeatureData, hitFeatureName, hitFeatureNames, renderedGraphic, resolvePopupTitle, roomUnderHit, type MountedMapView } from '../../src/runtime/esriMapSurface'
+import { disableNativePopup, featureDetails, graphicIsRendered, graphicName, hitFeatureData, hitFeatureName, hitFeatureNames, namesAtPoint, renderedGraphic, resolvePopupTitle, roomUnderHit, type MountedMapView } from '../../src/runtime/esriMapSurface'
 
 describe('disableNativePopup', () => {
   it('turns click-to-open off and closes one that is already open', () => {
@@ -83,6 +83,16 @@ describe('resolvePopupTitle', () => {
     expect(resolvePopupTitle({ attributes: { PLOT: '12A' }, layer: { title: 'Layer' } })).toBeNull()
   })
 
+  it('rejects a popup title that is only the layer name when its field is empty', () => {
+    expect(resolvePopupTitle({
+      attributes: {},
+      layer: {
+        title: 'US States and Territories',
+        popupTemplate: { title: 'US States and Territories: {Name}' }
+      }
+    })).toBeNull()
+  })
+
   it('rejects a static title that is only the layer name', () => {
     expect(resolvePopupTitle({
       attributes: { PLOT: '12A' },
@@ -106,11 +116,116 @@ describe('graphicName', () => {
     })).toBe('Elk Creek')
   })
 
+  it('uses the warning subject, not the layer id', () => {
+    expect(graphicName({
+      attributes: { OBJECTID: 53, Event: 'Wind Advisory', Uid: '1a29a0403e7-layer-2-53' },
+      layer: { id: '1a29a0403e7-layer-2', title: 'Events Ordered by Size and Severity', displayField: 'Event', objectIdField: 'OBJECTID' }
+    })).toBe('Wind Advisory')
+  })
+
   it('returns null when the feature has no string column', () => {
     expect(graphicName({
       attributes: { OBJECTID: 7, percentImpervious: 42 },
       layer: { objectIdField: 'OBJECTID', title: 'percentImpervious_allMP_compare_raip' }
     })).toBeNull()
+  })
+})
+
+describe('namesAtPoint', () => {
+  it('names each visible layer from its display field and skips a hidden layer', async () => {
+    const zones = {
+      id: 'zones',
+      title: 'Public Forecast Zones',
+      type: 'feature',
+      visible: true,
+      displayField: 'Name',
+      objectIdField: 'OBJECTID',
+      createQuery () { return {} },
+      queryFeatures () {
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 9, Name: 'Northern Perkins' },
+            geometry: { rings: [[[-102.4, 45.1], [-102.2, 45.1], [-102.2, 45.2], [-102.4, 45.1]]] }
+          }]
+        })
+      }
+    }
+    const states = {
+      id: 'states',
+      title: 'US States and Territories',
+      type: 'feature',
+      visible: true,
+      displayField: 'Name',
+      objectIdField: 'OBJECTID',
+      createQuery () { return {} },
+      queryFeatures () {
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 46, Name: 'South Dakota' },
+            geometry: { rings: [[[-104, 43], [-98, 43], [-98, 46], [-104, 46], [-104, 43]]] }
+          }]
+        })
+      }
+    }
+    const hidden = {
+      id: 'events',
+      title: 'Events Ordered by Size and Severity',
+      type: 'feature',
+      visible: false,
+      displayField: 'Event',
+      createQuery () { return {} },
+      queryFeatures () {
+        return Promise.resolve({ features: [{ attributes: { Event: 'Wind Advisory' } }] })
+      }
+    }
+    const names = await namesAtPoint({
+      map: { allLayers: { forEach (fn) { fn(states); fn(zones); fn(hidden) } } }
+    } as unknown as MountedMapView, -102.3, 45.13)
+    expect(names).toEqual(['South Dakota', 'Northern Perkins'])
+  })
+
+  it('does not ask a name layer for Event, which rejects the whole query', async () => {
+    const ring = (size: number) => [[-102.3 - size, 45.13 - size], [-102.3 + size, 45.13 - size], [-102.3 + size, 45.13 + size], [-102.3 - size, 45.13 + size], [-102.3 - size, 45.13 - size]]
+    const layer = (
+      id: string,
+      displayField: string,
+      fields: string[],
+      name: string,
+      size: number
+    ) => ({
+      id,
+      title: id,
+      type: 'feature',
+      visible: true,
+      displayField,
+      objectIdField: 'OBJECTID',
+      fields: fields.map((field) => ({ name: field })),
+      createQuery () { return {} },
+      queryFeatures (query: { outFields?: string[] }) {
+        const asked = query.outFields || []
+        if (asked.some((field) => field !== '*' && !fields.includes(field))) {
+          return Promise.reject(new Error(`invalid outFields ${asked.join(',')}`))
+        }
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 1, [displayField]: name },
+            geometry: { rings: [ring(size)] }
+          }]
+        })
+      }
+    })
+    const names = await namesAtPoint({
+      map: {
+        allLayers: {
+          forEach (fn) {
+            fn(layer('states', 'Name', ['OBJECTID', 'Name'], 'South Dakota', 2))
+            fn(layer('events', 'Event', ['OBJECTID', 'Event'], 'Wind Advisory', 0.2))
+            fn(layer('zones', 'Name', ['OBJECTID', 'Name'], 'Northern Perkins', 0.05))
+          }
+        }
+      }
+    } as unknown as MountedMapView, -102.3, 45.13)
+    expect(names).toEqual(['South Dakota', 'Wind Advisory', 'Northern Perkins'])
   })
 })
 
@@ -134,7 +249,11 @@ describe('featureDetails', () => {
       attributes: { OBJECTID: 7, percentImpervious: 42 },
       layer: { objectIdField: 'OBJECTID', title: 'percentImpervious_allMP_compare_raip', queryFeatures }
     })
-    expect(queryFeatures).toHaveBeenCalledWith({ objectIds: [7], outFields: ['*'], returnGeometry: false })
+    expect(queryFeatures).toHaveBeenCalledWith({
+      objectIds: [7],
+      outFields: ['*'],
+      returnGeometry: false
+    })
     expect(details.name).toBe('CITY OF MANASSAS PARK')
     expect(details.attributes).toEqual({ OBJECTID: 7, OWNER: 'CITY OF MANASSAS PARK', percentImpervious: 42 })
   })

@@ -14,6 +14,7 @@ import {
   patternTileUrl as canonicalPatternTileUrl,
   patternToken as canonicalPatternToken
 } from './patternTiles'
+import { geometryKind, resolveVectorAppearance, type AppearanceGeometry } from './vectorAppearance'
 
 export { patternLegend } from './patternTiles'
 
@@ -28,12 +29,24 @@ export interface SymbolLayer {
   type?: string
   geometryType?: string
   objectIdField?: string
+  /** Service column used as the spoken title. Not a category. */
+  displayField?: string
+  /** Service subtype column. The snapshot copies a short value into ruleType. */
+  typeIdField?: string
   /** Host and Audiom renderers. `kind` is a test double; Esri uses `type`. */
   renderer?: { type?: string, kind?: string, symbol?: unknown }
   /** Published filter. A geographic clause is not an indoor floor. */
   definitionExpression?: string | null
   /** Host renderer captured the first time Audiom paints this layer. */
   __audiomOriginalRenderer?: { type?: string } | unknown
+  /** Distinct category values already read for this filter. */
+  __audiomPresentationCatalog?: { field: string, where: string, values: string[] }
+  /** Renderer Audiom assigned. A visibility toggle must put this back, not build another. */
+  __audiomRenderer?: unknown
+  /** Paint inputs of `__audiomRenderer`. The same inputs must not build a new one. */
+  __audiomPaintSignature?: string
+  /** True once a renderer watch is holding `__audiomRenderer` in place. */
+  __audiomRendererGuard?: boolean
 }
 
 /** Esri field list. A Collection has forEach; tests pass an array. */
@@ -109,6 +122,18 @@ function numberOf (value: unknown, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback
 }
 
+/**
+ * The embed's fill layer multiplies opacity by this when colors and patterns
+ * are both on (`styleHooks`). A missing authored opacity is 1, so both mode
+ * is 0.8. Colors-only uses the authored value.
+ */
+export const BOTH_FILL_FACTOR = 0.8
+
+export function fillOpacityFor (mode: VectorStyleMode, authored: unknown): number {
+  const base = Math.max(0, Math.min(1, numberOf(authored, 1)))
+  return mode === VectorStyleMode.Both ? base * BOTH_FILL_FACTOR : base
+}
+
 /** Esri color with alpha. fill-opacity is 0-1; missing means opaque. */
 export function colorWithOpacity (hex: string, opacity: unknown): string | number[] {
   const alpha = numberOf(opacity, 1)
@@ -176,6 +201,7 @@ export function symbolFor (
   const showColor = mode === VectorStyleMode.Colors || mode === VectorStyleMode.Both
   const showPattern = mode === VectorStyleMode.Patterns || mode === VectorStyleMode.Both
   const fill = colorOf(attributes?.fill, DEFAULT_FILL)
+  const opacity = fillOpacityFor(mode, attributes?.['fill-opacity'])
   const patterned = showPattern && hasPattern(attributes)
   const outline = outlineFor(modules, attributes, geometryType === 'polyline' ? 2 : 1.5)
 
@@ -188,7 +214,7 @@ export function symbolFor (
   }
   if (geometryType === 'point' || geometryType === 'multipoint') {
     return new modules.SimpleMarkerSymbol({
-      color: showColor ? colorWithOpacity(fill, attributes?.['fill-opacity']) : NAVY,
+      color: showColor ? colorWithOpacity(fill, opacity) : NAVY,
       size: 10,
       outline
     })
@@ -197,14 +223,14 @@ export function symbolFor (
     // PictureFillSymbol paints the bitmap instead of the fill. Bake the band
     // color into the tile so both mode shows the color and the pattern.
     return new modules.PictureFillSymbol({
-      url: canonicalPatternTileUrl(attributes?.['fill-pattern'], 16, showColor ? fill : undefined),
+      url: canonicalPatternTileUrl(attributes?.['fill-pattern'], 16, showColor ? fill : undefined, showColor ? opacity : undefined),
       width: 16,
       height: 16,
       outline
     })
   }
   return new modules.SimpleFillSymbol({
-    color: showColor ? colorWithOpacity(fill, attributes?.['fill-opacity']) : [0, 0, 0, 0],
+    color: showColor ? colorWithOpacity(fill, opacity) : [0, 0, 0, 0],
     outline,
     style: 'solid'
   })
@@ -465,8 +491,8 @@ function classBreaksFor (
 
 /**
  * Census and other filtered choropleths publish a unique-value renderer
- * plus a geographic where clause. Covering that with grey, or clearing the
- * clause, reloads national tiles and leaves holes in the islands.
+ * plus a geographic where clause. Covering that reloads national tiles and
+ * leaves holes in the islands. A floor clause is not that choropleth.
  */
 function keepHostThematic (layer: SymbolLayer): boolean {
   const host = (layer.__audiomOriginalRenderer ?? layer.renderer) as { type?: string } | undefined
@@ -477,30 +503,200 @@ function keepHostThematic (layer: SymbolLayer): boolean {
   return !/level|floor/i.test(expression)
 }
 
+function restoreHostRenderer (layer: SymbolLayer): void {
+  const host = layer.__audiomOriginalRenderer
+  if (host == null) return
+  layer.renderer = host as SymbolLayer['renderer']
+  delete layer.__audiomOriginalRenderer
+}
+
+const SHORT_CATEGORY_FIELDS = [
+  'ruleType', 'RuleType', 'type', 'Type', 'TYPE', 'category', 'Category',
+  'CATEGORY', 'class', 'Class', 'CLASS', 'fclass', 'amenity', 'Amenity',
+  'landuse', 'Landuse', 'LANDUSE'
+]
+
+const PRESENTATION_NAME_FIELDS = [
+  'name', 'Name', 'NAME', 'NAME_LONG', 'title', 'Title', 'TITLE', 'Event', 'ZONE', 'Zone'
+]
+
+function textOf (value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
 /**
- * Travel and indoor have no statistic paint. A flat grey fill is the
- * unmodified map. A rules file is what replaces it. The host renderer is
- * saved once so a later heatmap paint does not capture this grey as the
- * original.
+ * The short type column the snapshot copies into ruleType. A title with
+ * spaces is a name, not a category. Skipping the display field matches that.
  */
-function paintDefaultGrey (
-  layer: SymbolLayer & { geometryType?: string },
-  modules: SymbolModules
-): boolean {
-  const symbol = symbolFor(modules, layer.geometryType, {
-    fill: DEFAULT_GREY,
-    stroke: NAVY,
-    'stroke-width': 1
-  }, VectorStyleMode.Colors)
-  if (!symbol) return false
+function shortCategoryField (
+  attributes: Record<string, unknown>,
+  layer: SymbolLayer
+): { field: string, value: string } | null {
+  const typeId = layer.typeIdField
+  const fields = typeId ? [typeId, ...SHORT_CATEGORY_FIELDS] : SHORT_CATEGORY_FIELDS
+  for (const field of fields) {
+    if (field === layer.displayField) continue
+    const value = textOf(attributes[field])
+    if (!value || value.length > 40 || /\s/.test(value)) continue
+    return { field, value }
+  }
+  return null
+}
+
+function presentationName (
+  attributes: Record<string, unknown>,
+  layer: SymbolLayer
+): { field: string, value: string } | null {
+  const fields = layer.displayField
+    ? [layer.displayField, ...PRESENTATION_NAME_FIELDS]
+    : PRESENTATION_NAME_FIELDS
+  for (const field of fields) {
+    const value = textOf(attributes[field])
+    if (value) return { field, value }
+  }
+  return null
+}
+
+/**
+ * Attributes the embed stamps before it picks a color and a pattern.
+ * The queried copy does not have the snapshot's name and ruleType yet.
+ */
+function presentationProperties (
+  attributes: Record<string, unknown>,
+  layer: SymbolLayer
+): { properties: Record<string, unknown>, field?: string, value?: string } {
+  const properties: Record<string, unknown> = { ...attributes }
+  if (properties.ruleType == null) {
+    const category = shortCategoryField(attributes, layer)
+    if (category) {
+      properties.ruleType = category.value
+      return { properties, field: category.field, value: category.value }
+    }
+  }
+  const named = presentationName(attributes, layer)
+  if (named && !textOf(properties.name) && !textOf(properties.Name) && !textOf(properties.NAME)) {
+    properties.name = named.value
+  }
+  if (!textOf(properties.sourceName) && layer.title) properties.sourceName = layer.title
+  return { properties, field: named?.field, value: named?.value }
+}
+
+export interface PresentationCatalog {
+  field: string
+  values: readonly string[]
+}
+
+/** The service column the embed uses to give each feature its own look. */
+export function presentationField (
+  layer: SymbolLayer,
+  sample: Record<string, unknown> = {}
+): string | undefined {
+  return presentationProperties(sample, layer).field || layer.displayField
+}
+
+function assignRenderer (layer: SymbolLayer, renderer: unknown): boolean {
+  if (!renderer) return false
   if (layer.__audiomOriginalRenderer === undefined) {
     layer.__audiomOriginalRenderer = layer.renderer
   }
-  const Renderer = modules.SimpleRenderer
-  layer.renderer = Renderer
-    ? new Renderer({ symbol })
-    : { type: 'simple', symbol }
+  layer.renderer = renderer as SymbolLayer['renderer']
   return true
+}
+
+/**
+ * Colors and patterns the embed stamps when a rules file did not. A simple
+ * host fill is often transparent, so leaving it draws no Audiom layer. A
+ * field renderer colors every feature of a known category, not only this
+ * page. Anything it does not list still gets a visible symbol.
+ */
+function paintPresentation (
+  layer: SymbolLayer & { geometryType?: string },
+  modules: SymbolModules,
+  features: SymbolFeature[],
+  mode: VectorStyleMode,
+  visualStyle: string,
+  catalog?: PresentationCatalog
+): boolean {
+  const paintMode = mode
+  const kind: AppearanceGeometry = geometryKind(layer.geometryType)
+  const rows = features.map((feature) => {
+    const source = presentationProperties(feature.attributes || {}, layer)
+    return {
+      source,
+      appearance: resolveVectorAppearance(source.properties, visualStyle, kind),
+      id: objectIdOf(feature, layer.objectIdField || 'OBJECTID')
+    }
+  })
+  const fallback = resolveVectorAppearance(
+    { sourceName: layer.title || 'Objects' },
+    visualStyle,
+    kind
+  )
+  const defaultSymbol = symbolFor(modules, layer.geometryType, fallback, paintMode)
+  const sampled = rows.length && rows.every((row) => row.source.field && row.source.field === rows[0].source.field && row.source.value)
+    ? rows[0].source.field
+    : undefined
+  const field = catalog?.values.length ? catalog.field : sampled
+  const catalogValues = catalog && catalog.field === field ? catalog.values : undefined
+  if (field && modules.UniqueValueRenderer) {
+    const groups = new Map<string, Record<string, unknown>>()
+    const listed = catalogValues?.length
+      ? catalogValues
+      : rows.map((row) => row.source.value).filter((value): value is string => Boolean(value))
+    for (const value of listed) {
+      if (!value || groups.has(value)) continue
+      const appearance = catalogValues
+        ? resolveVectorAppearance(presentationProperties({ [field]: value }, layer).properties, visualStyle, kind)
+        : rows.find((row) => row.source.value === value)?.appearance
+      if (appearance) groups.set(value, appearance)
+    }
+    const symbols = new Map<string, unknown>()
+    const uniqueValueInfos = [...groups.entries()].map(([value, attributes]) => {
+      const key = styleKey(attributes)
+      let symbol = symbols.get(key)
+      if (!symbol) {
+        symbol = symbolFor(modules, layer.geometryType, attributes, paintMode)
+        if (symbol) symbols.set(key, symbol)
+      }
+      return { value, symbol }
+    }).filter((info) => info.symbol != null)
+    if (uniqueValueInfos.length) {
+      return assignRenderer(layer, new modules.UniqueValueRenderer({
+        field,
+        uniqueValueInfos,
+        ...(defaultSymbol ? { defaultSymbol } : {})
+      }))
+    }
+  }
+  const keys = new Set(rows.map((row) => styleKey(row.appearance)))
+  if (keys.size <= 1) {
+    const symbol = symbolFor(modules, layer.geometryType, rows[0]?.appearance || fallback, paintMode)
+    if (!symbol) return false
+    const Renderer = modules.SimpleRenderer
+    return assignRenderer(layer, Renderer ? new Renderer({ symbol }) : { type: 'simple', symbol })
+  }
+  const groups = new Map<string, Record<string, unknown>>()
+  const pairs: Array<{ id: string, key: string }> = []
+  for (const row of rows) {
+    if (!row.id) continue
+    const key = styleKey(row.appearance)
+    if (!groups.has(key)) groups.set(key, row.appearance)
+    pairs.push({ id: row.id, key })
+  }
+  const uniqueValueInfos = [...groups.entries()].map(([value, attributes]) => ({
+    value,
+    symbol: symbolFor(modules, layer.geometryType, attributes, paintMode)
+  })).filter((info) => info.symbol != null)
+  if (!uniqueValueInfos.length || !pairs.length || !defaultSymbol) {
+    if (!defaultSymbol) return false
+    const Renderer = modules.SimpleRenderer
+    return assignRenderer(layer, Renderer ? new Renderer({ symbol: defaultSymbol }) : { type: 'simple', symbol: defaultSymbol })
+  }
+  return assignRenderer(layer, new modules.UniqueValueRenderer({
+    valueExpression: styleExpression(layer.objectIdField || 'OBJECTID', pairs),
+    uniqueValueInfos,
+    defaultSymbol
+  }))
 }
 
 /**
@@ -508,10 +704,11 @@ function paintDefaultGrey (
  * Otherwise paint a varying numeric field with class breaks on that field.
  * Heatmap is that choropleth, not Esri's density renderer: a density
  * renderer draws nothing on polygon land-use and the layer vanishes.
- * Travel and indoor are a flat grey fill. The web map's own renderer is the
- * patterns and colors the user does not want until a rules file paints them.
- * The host renderer is saved so a later heatmap paint does not capture grey.
- * Rule outputs already on the features replace that grey, for every map type.
+ * Travel and indoor with no rules use the embed's category colors and
+ * patterns. Leaving the web map renderer undrew those layers: its fill is
+ * often transparent. A filtered host choropleth stays, so census tiles are
+ * not reloaded. The host renderer is saved so a later heatmap paint does
+ * not capture this paint as the original.
  */
 export function applyAudiomSymbols (
   layer: SymbolLayer & { geometryType?: string, features?: SymbolFeature[] },
@@ -522,7 +719,9 @@ export function applyAudiomSymbols (
   extents?: Record<string, { min: number, max: number }>,
   paletteIndex?: number,
   mapType?: string,
-  rulesApplied = false
+  rulesApplied = false,
+  visualStyle = '',
+  catalog?: PresentationCatalog
 ): boolean {
   if (!layer || mode === VectorStyleMode.None || mode === VectorStyleMode.Hidden) return false
   // Indoor is colors only. The rules file still stamps fill-pattern, and the
@@ -535,7 +734,8 @@ export function applyAudiomSymbols (
   const current = layer.renderer
   if (current?.type === 'heatmap' && layer.__audiomOriginalRenderer === undefined) return false
   // Style keys win, including indoor and travel. A rules file stamps them
-  // before this paint. Grey is only the fallback when nothing was stamped.
+  // before this paint. With nothing stamped, the embed's category look is
+  // painted below.
   const styled = features.filter((feature) => featureIsStyled(feature.attributes || {}))
   if (styled.length) {
     const categorized = categoryRenderer(modules, layer.geometryType, features, paintMode)
@@ -547,24 +747,21 @@ export function applyAudiomSymbols (
       return true
     }
   }
-  // Heatmap is the only type that paints the statistic. Travel and indoor
-  // are a flat grey fill until a rules file paints them. 'standard' is
-  // Audiom's travel value. The host renderer stays saved. A rules file that
-  // excluded every feature must not cover the map with that grey.
-  // A naming-only rules file, such as census, sets ruleType and leaves fill
-  // empty. That must not block the statistic choropleth. It also must not
-  // cover a filtered host choropleth, or an indoor layer, with flat grey.
+  // Heatmap is the only type that paints a statistic when nothing was
+  // stamped. Travel and indoor get the embed's category colors and patterns.
+  // A transparent host fill draws no layer. A rules file that excluded every
+  // feature must not cover those holes. A naming-only rules file must not
+  // block the heatmap choropleth. A filtered host choropleth stays in place.
   if (!styled.length && rulesApplied && type !== 'heatmap') return false
   if (!styled.length && type && type !== 'heatmap') {
     if (keepHostThematic(layer)) {
-      const host = layer.__audiomOriginalRenderer
-      if (host) {
-        layer.renderer = host as SymbolLayer['renderer']
-        delete layer.__audiomOriginalRenderer
-      }
+      restoreHostRenderer(layer)
       return false
     }
-    return paintDefaultGrey(layer, modules)
+    // The legend chooses colors, patterns, or both. An indoor floor plan
+    // still drops patterns on a rules paint, but an unstyled layer keeps
+    // the pair the embed draws for each category.
+    return paintPresentation(layer, modules, features, mode, visualStyle, catalog)
   }
   if (!styled.length) {
     let paint = heatmapField(features, field, extents, paletteIndex)
@@ -613,9 +810,47 @@ export function applyAudiomSymbols (
 /** Put the host renderer back. No-op when Audiom never painted the layer. */
 export function restoreAudiomSymbols (layer: SymbolLayer | null | undefined): boolean {
   if (!layer || layer.__audiomOriginalRenderer === undefined) return false
+  // Clear the hold first. A renderer watch would otherwise put the paint back.
+  layer.__audiomRenderer = undefined
+  layer.__audiomPaintSignature = undefined
   layer.renderer = layer.__audiomOriginalRenderer as SymbolLayer['renderer']
   delete layer.__audiomOriginalRenderer
   return true
+}
+
+/** Inputs that choose the symbols. Unchanged inputs must reuse the renderer. */
+export function paintSignature (
+  mode: VectorStyleMode,
+  mapType: string | undefined,
+  rulesApplied: boolean,
+  catalog?: { field: string, values: readonly string[] }
+): string {
+  return `${mode}|${mapType || ''}|${rulesApplied ? 1 : 0}|${catalog?.field || ''}|${catalog?.values.length || 0}`
+}
+
+/**
+ * Put the loaded Audiom renderer back. Building a new one reloads its
+ * pictures, and Esri draws the web map's statistic symbols until they load.
+ */
+export function holdAudiomRenderer (layer: SymbolLayer | null | undefined): boolean {
+  const painted = layer?.__audiomRenderer
+  if (!layer || painted == null || layer.renderer === painted) return false
+  layer.renderer = painted as SymbolLayer['renderer']
+  return true
+}
+
+/** Remember the renderer just assigned, and put it back if the map replaces it. */
+export function rememberAudiomRenderer (layer: SymbolLayer, signature: string): void {
+  layer.__audiomRenderer = layer.renderer
+  layer.__audiomPaintSignature = signature
+  const watchable = layer as SymbolLayer & {
+    watch?: (name: string, cb: () => void) => unknown
+  }
+  if (layer.__audiomRendererGuard || typeof watchable.watch !== 'function') return
+  layer.__audiomRendererGuard = true
+  watchable.watch('renderer', () => {
+    holdAudiomRenderer(layer)
+  })
 }
 
 /**
@@ -822,8 +1057,8 @@ export function restoreAudiomLabels (layer: LabelLayer | null | undefined): bool
   return true
 }
 
-export function patternTileUrl (token: unknown, size = 16, fill?: string): string {
-  return canonicalPatternTileUrl(token, size, fill)
+export function patternTileUrl (token: unknown, size = 16, fill?: string, opacity?: number): string {
+  return canonicalPatternTileUrl(token, size, fill, opacity)
 }
 
 export function patternToken (value: unknown): string {

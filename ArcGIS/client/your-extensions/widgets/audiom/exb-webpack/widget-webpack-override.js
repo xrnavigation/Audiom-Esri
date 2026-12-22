@@ -117,6 +117,64 @@ function ignoreEmptyWidgetDistCopy (config) {
   }
 }
 
+function widgetBundle(outputPath) {
+  return path.join(outputPath, 'widgets', 'audiom', 'dist', 'runtime', 'widget.js')
+}
+
+/** A compile that could not see the runtime must not replace the working widget. */
+function bundleIsLoadable(file) {
+  if (!fs.existsSync(file)) return false
+  const stat = fs.statSync(file)
+  if (stat.size < 5 * 1024 * 1024) return false
+  const fd = fs.openSync(file, 'r')
+  try {
+    const chunk = Buffer.alloc(256 * 1024)
+    let offset = 0
+    while (offset < stat.size) {
+      const read = fs.readSync(fd, chunk, 0, chunk.length, offset)
+      if (read <= 0) break
+      const text = chunk.toString('utf8', 0, read)
+      if (text.includes('webpackMissingModule') || text.includes("Cannot find module '@xrnavigation/audiom-runtime")) {
+        return false
+      }
+      offset += read
+    }
+    return true
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+function keepLastGoodWidget(config) {
+  config.plugins = (config.plugins || []).concat([{
+    apply(compiler) {
+      const backupOf = (file) => file + '.last-good'
+      const remember = (file) => {
+        if (!bundleIsLoadable(file)) return
+        fs.copyFileSync(file, backupOf(file))
+      }
+      compiler.hooks.watchRun.tap('AudiomKeepWidget', () => {
+        if (compiler.outputPath) remember(widgetBundle(compiler.outputPath))
+      })
+      compiler.hooks.beforeRun.tap('AudiomKeepWidget', () => {
+        if (compiler.outputPath) remember(widgetBundle(compiler.outputPath))
+      })
+      compiler.hooks.afterEmit.tap('AudiomKeepWidget', () => {
+        if (!compiler.outputPath) return
+        const file = widgetBundle(compiler.outputPath)
+        const backup = backupOf(file)
+        if (bundleIsLoadable(file)) {
+          fs.copyFileSync(file, backup)
+          return
+        }
+        if (!fs.existsSync(backup)) return
+        fs.copyFileSync(backup, file)
+        console.error('Audiom webpack: kept the last good widget. This compile could not load the runtime package.')
+      })
+    }
+  }])
+}
+
 function aliasAudiomRuntime (config) {
   if (!config.resolve) config.resolve = {}
   const aliases = {
@@ -141,6 +199,13 @@ function aliasAudiomRuntime (config) {
   aliasInstalled(aliases, '@xrnavigation/layerloader/rules/mapboxRuleProcessor', '@xrnavigation/layerloader/dist/rules/mapboxRuleProcessor.js')
   aliasInstalled(aliases, '@xrnavigation/layerloader/rules/materializeRuntimeRuleSet', '@xrnavigation/layerloader/dist/rules/materializeRuntimeRuleSet.js')
   aliasInstalled(aliases, '@xrnavigation/layerloader/esriStatisticFields', '@xrnavigation/layerloader/dist/esriStatisticFields.js')
+  // The runtime export is import-only. This webpack resolves the widget as
+  // require, which then finds no target and emits "Cannot find module".
+  const runtimeDist = path.join(widgetModules, '@xrnavigation', 'audiom-runtime', 'dist')
+  for (const entry of ['in-process', 'labels', 'contract', 'index']) {
+    const file = path.join(runtimeDist, entry + '.js')
+    if (fs.existsSync(file)) aliases['@xrnavigation/audiom-runtime/' + entry + '$'] = file
+  }
   // npm leaves empty node_modules/@turf folders inside turf packages. Webpack
   // stops there instead of using the hoisted package, then fails opening a
   // nested @turf/meta that was never installed.
@@ -238,6 +303,7 @@ function aliasAudiomRuntime (config) {
   // program is large enough to freeze the builder tab while the widget loads.
   // Local chunks are served from this client.
   ignoreEmptyWidgetDistCopy(config)
+  keepLastGoodWidget(config)
   if (process.env.NODE_ENV !== 'development' && webpackSupportsEagerImports()) {
     config.module.rules.push({
       test: WIDGET_CODE,

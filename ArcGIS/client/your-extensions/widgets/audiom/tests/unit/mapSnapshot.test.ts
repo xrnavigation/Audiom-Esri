@@ -1541,6 +1541,98 @@ describe('map snapshot', () => {
     expect(snapshot.sources.find((source) => source.id === 'zones')?.recordCount).toBe(4157)
   })
 
+  it('keeps a state outline as the neighborhood piece under the indicator', async () => {
+    const states = {
+      id: 'states',
+      title: 'US States and Territories',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'NAME',
+      fields: [{ name: 'OBJECTID' }, { name: 'NAME' }],
+      fullExtent: {
+        xmin: -14000000,
+        ymin: 2700000,
+        xmax: -7400000,
+        ymax: 6500000,
+        spatialReference: { wkid: 102100 }
+      },
+      createQuery () { return {} },
+      queryFeatureCount () { return Promise.resolve(59) },
+      queryFeatures (query: { geometry?: { type?: string }, outStatistics?: unknown }) {
+        if (query.outStatistics) return Promise.resolve({ features: [] })
+        const continent = [[-130, 24], [-66, 24], [-66, 50], [-130, 50], [-130, 24]]
+        if (query.geometry?.type === 'point') {
+          return Promise.resolve({
+            features: [{
+              attributes: { OBJECTID: 46, NAME: 'South Dakota' },
+              geometry: { rings: [continent] }
+            }]
+          })
+        }
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 46, NAME: 'South Dakota' },
+            geometry: { rings: [continent] }
+          }]
+        })
+      }
+    }
+    const snapshot = await snapshotFeaturesFromMapView({
+      view: { extent: { xmin: -125, ymin: 24, xmax: -66, ymax: 49 } },
+      map: { allLayers: { forEach (fn) { fn(states) } } }
+    }, 'map-1', undefined, undefined, { longitude: -102.3, latitude: 45.13 }, undefined, 8046.72)
+
+    const [record] = records(snapshot)
+    const ring = (record.geometry?.coordinates as number[][][])[0]
+    const longs = ring.map((point) => point[0])
+    const lats = ring.map((point) => point[1])
+    expect(record.attributes.name).toBe('South Dakota')
+    expect(Math.max(...longs) - Math.min(...longs)).toBeLessThan(3)
+    expect(Math.min(...longs)).toBeLessThan(-102.3)
+    expect(Math.max(...longs)).toBeGreaterThan(-102.3)
+    expect(Math.min(...lats)).toBeLessThan(45.13)
+    expect(Math.max(...lats)).toBeGreaterThan(45.13)
+  })
+
+  it('names a state from its display field, not the layer title or a layer id', () => {
+    const states = {
+      id: '1a29a0439eb-layer-3',
+      title: 'US States and Territories',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'Name',
+      popupTemplate: { title: 'US States and Territories: {Missing}' },
+      features: [{
+        attributes: { OBJECTID: 46, Name: 'South Dakota', Uid: '1a29a0439eb-layer-3-46' },
+        geometry: { rings: [[[-104, 43], [-98, 43], [-98, 46], [-104, 46], [-104, 43]]] }
+      }]
+    }
+    const events = {
+      id: '1a29a0403e7-layer-2',
+      title: 'Events Ordered by Size and Severity',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'Event',
+      features: [{
+        attributes: { OBJECTID: 53, Event: 'Wind Advisory' },
+        geometry: { rings: [[[-102.5, 45], [-102.1, 45], [-102.1, 45.3], [-102.5, 45.3], [-102.5, 45]]] }
+      }]
+    }
+    const snapshot = snapshotFromMapView({
+      map: { allLayers: { forEach (fn) { fn(states); fn(events) } } }
+    }, 'map-1')
+    expect(records(snapshot).map((record) => record.attributes.name).sort()).toEqual([
+      'South Dakota',
+      'Wind Advisory'
+    ])
+  })
+
   it('counts the service, including its time extent, not the neighborhood page', async () => {
     const timeExtent = { start: new Date('2026-01-01T00:00:00Z'), end: null }
     let counted: { geometry?: unknown, timeExtent?: unknown } | undefined
