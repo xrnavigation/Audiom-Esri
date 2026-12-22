@@ -1,0 +1,6 @@
+{
+	"id": "world-view-navigation-extent",
+	"category": "Fixed",
+	"summary": "A zoomed-out map no longer fails its navigation fence because west and east were wrapped.",
+	"details": "Esri wraps a view wider than the world, such as the US weather map at zoom 2, into plus or minus 180 degrees. The west corner then came back east of the east corner, and the runtime rejected the fence. That view is fenced to the world instead."
+}

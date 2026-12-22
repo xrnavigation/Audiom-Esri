@@ -18,7 +18,7 @@ import { JimuConfig } from '../utils/JimuConfig'
 import { bundledStatus, paintAudiomStyles, restoreAudiomStyles, sendFollowHit, startBundledRuntime, type BundledRuntimeHandle, type PointFeature, type RuntimeStyle } from './bundledRuntime'
 import { bundledStatusLine } from './statusLine'
 import { VectorStyleMode } from './audiomSymbols'
-import { snapshotFeaturesFromMapView, type MapSnapshot, type SnapshotMapTypeHint } from './mapSnapshot'
+import { needsSpeechCoverage, snapshotFeaturesFromMapView, stepTarget, type MapSnapshot, type SnapshotMapTypeHint, type SpeechCoverage } from './mapSnapshot'
 import { resolveRulesFileUrl } from './rulesStyle'
 import { bundledSoundpackName, resolveSoundpackFallbackUrl, resolveSoundpackUrl } from './soundpackUrl'
 import { MapType } from '@xrnavigation/audiom-embedder/dist/AudiomSource'
@@ -49,7 +49,7 @@ import {
   type MountedMapView
 } from './esriMapSurface'
 import { samePadding, uncoveredViewPadding } from './viewPadding'
-import { isWebMercatorWkid, Wkid } from './spatialReference'
+import { isWebMercatorWkid, navigationExtentFromWebMercator, usableNavigationExtent, Wkid } from './spatialReference'
 import type { ReportedAvatar } from './reportedAvatar'
 import { ownedMapDataSourceId, publishOwnedMapView } from './publishMapView'
 import { viewpointReadyForItem } from './mapViewpoint'
@@ -446,7 +446,6 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
     const itemId = bundledMapItemIdRef.current
     void geographicExtentOf(view).then((extent) => {
       if (!itemId || !extent) return
-      if (extent[0] === extent[2] || extent[1] === extent[3]) return
       if (bundledMapItemIdRef.current !== itemId) return
       navigationExtent.current = { itemId, extent }
       void bundledHandleRef.current?.setNavigationExtent(extent).catch(logRuntimeFailure)
@@ -1716,8 +1715,9 @@ interface ViewExtent {
 
 /**
  * The drawn view extent as [west, south, east, north] in longitude and
- * latitude. The projection comes from the view's own spatial reference,
- * converted by the ArcGIS API, so no coordinate math is hard-coded here.
+ * latitude. Esri wraps longitude into ±180. A view wider than the world,
+ * which zoom 2 is, comes back with west > east, and the runtime rejects
+ * that fence. A wrapped view is fenced to the world instead.
  */
 async function geographicExtentOf (
   view: { extent?: ViewExtent } | undefined
@@ -1726,7 +1726,7 @@ async function geographicExtentOf (
   if (!extent) return undefined
   const { xmin, ymin, xmax, ymax, spatialReference: sr } = extent
   if (xmin == null || ymin == null || xmax == null || ymax == null) return undefined
-  if (sr?.isWGS84 || sr?.wkid === Wkid.Wgs84) return [xmin, ymin, xmax, ymax]
+  if (sr?.isWGS84 || sr?.wkid === Wkid.Wgs84) return usableNavigationExtent(xmin, ymin, xmax, ymax)
   if (!(sr?.isWebMercator || isWebMercatorWkid(sr?.wkid))) {
     // An unsupported projection is left to the feature bbox fallback.
     return undefined
@@ -1740,12 +1740,14 @@ async function geographicExtentOf (
       } | null
     }]
     const geo = webMercatorUtils.webMercatorToGeographic(extent)
-    if (!geo || geo.xmin == null || geo.ymin == null || geo.xmax == null || geo.ymax == null) {
-      return undefined
-    }
-    return [geo.xmin, geo.ymin, geo.xmax, geo.ymax]
+    const ordered = geo
+      ? usableNavigationExtent(geo.xmin, geo.ymin, geo.xmax, geo.ymax)
+      : undefined
+    // The API wrap is what made zoom 2 fail the west < east check. The
+    // unwrapped meters still describe the view.
+    return ordered || navigationExtentFromWebMercator(xmin, ymin, xmax, ymax)
   } catch {
-    return undefined
+    return navigationExtentFromWebMercator(xmin, ymin, xmax, ymax)
   }
 }
 
@@ -1811,6 +1813,18 @@ function useBundledRuntime (
     `${item.id || item.title || item.url || ''}:${item.enabled === false ? '0' : item.enabled === true ? '1' : ''}`
   ).join('|')
   const loadedSnapshot = useRef<MapSnapshot | null>(null)
+  // `layer` means a step can name any plot already. An extent is the
+  // neighborhood last queried; a step outside it waits for that plot.
+  const coverageRef = useRef<SpeechCoverage | undefined>(undefined)
+  const ensureCoverage = useRef<(point: { longitude: number, latitude: number }) => Promise<void>>(async () => {})
+  // Snapshot loads and steps share one queue. A step must not speak from
+  // the previous neighborhood, and must not start a second national query.
+  const motion = useRef(Promise.resolve())
+  const enqueueMotion = useRef(<T,>(task: () => Promise<T>): Promise<T> => {
+    const run = motion.current.then(task, task)
+    motion.current = run.then((): void => undefined, (): void => undefined)
+    return run
+  })
   // Repaint the loaded snapshot with the legend's current style. Set by the
   // snapshot effect; called on onStyleChanged and on the labels setting.
   const repaint = useRef<(() => void) | null>(null)
@@ -1820,6 +1834,8 @@ function useBundledRuntime (
   if (snapshotItemId.current !== mapItemId) {
     snapshotItemId.current = mapItemId
     loadedSnapshot.current = null
+    coverageRef.current = undefined
+    motion.current = Promise.resolve()
   }
   // The Map Type effect must not depend on the surface. A new surface
   // identity would republish. The paint still needs the map that is drawn.
@@ -1884,6 +1900,40 @@ function useBundledRuntime (
     })
     started = next
     next.bindSurface(surface)
+    const move = next.move.bind(next)
+    const drop = next.drop.bind(next)
+    const place = next.place.bind(next)
+    const standing = (): { longitude: number, latitude: number, heading: number } | null => {
+      const reported = reportedRef.current
+      if (reported && Number.isFinite(reported.longitude) && Number.isFinite(reported.latitude)) return reported
+      const longitude = longitudeRef.current
+      const latitude = latitudeRef.current
+      if (longitude == null || latitude == null || !Number.isFinite(longitude) || !Number.isFinite(latitude)) return null
+      return { longitude, latitude, heading: 0 }
+    }
+    // Speech reads the snapshot during the move. A wide map only has the
+    // neighborhood, so a step that would leave it is queried first. A city
+    // loaded whole does not wait.
+    const cover = async (point: { longitude: number, latitude: number } | null): Promise<void> => {
+      if (!needsSpeechCoverage(coverageRef.current, point) || !point) return
+      try {
+        await ensureCoverage.current(point)
+      } catch (error) {
+        logRuntimeFailure(error)
+      }
+    }
+    next.move = (direction) => enqueueMotion.current(async () => {
+      await cover(stepTarget(standing(), direction, moveDistanceRef.current))
+      return move(direction)
+    })
+    next.drop = (longitude, latitude) => enqueueMotion.current(async () => {
+      await cover({ longitude, latitude })
+      return drop(longitude, latitude)
+    })
+    next.place = (longitude, latitude) => enqueueMotion.current(async () => {
+      await cover({ longitude, latitude })
+      await place(longitude, latitude)
+    })
     next.onReported = (position) => {
       reportedRef.current = position
       onAvatar(position)
@@ -1910,7 +1960,9 @@ function useBundledRuntime (
     const settled = navigationExtent?.current
     if (!handle || !settled || !mapItemId) return
     if (settled.itemId !== mapItemId) return
-    void handle.setNavigationExtent(settled.extent).catch(logRuntimeFailure)
+    const fence = usableNavigationExtent(...settled.extent)
+    if (!fence) return
+    void handle.setNavigationExtent(fence).catch(logRuntimeFailure)
   }, [handle, mapItemId, navigationExtent])
   // Step size is not a session restart. The start reads it once; a later
   // settings write has to reach the live avatar or the next arrow key still
@@ -1981,22 +2033,22 @@ function useBundledRuntime (
         paintLabelLevel(style)
       )
     }
-    const apply = async () => {
+    const apply = async (standAt?: { longitude: number, latitude: number }) => {
       // Do not await view.when() or map.when(). A portal item that the
       // portal cannot see leaves those promises pending, and the legend
       // then never reads the layers that did load.
-      // A city heatmap is paged whole inside the snapshot. Passing this view's
-      // extent as the only page left later plots out, and the step then said
-      // Empty Space. The standing point is still merged in for a national
-      // extract that stays on the view page. Indoor layers page on their own.
+      // A local layer under the cap is paged whole. A wide extract, such as
+      // the US weather map, is queried around this point: not the camera,
+      // and not the nation. The step wrapper refreshes that neighborhood
+      // before a step would leave it, so the name is in the snapshot first.
       const reported = reportedRef.current
-      const standingLongitude = reported?.longitude ?? longitudeRef.current
-      const standingLatitude = reported?.latitude ?? latitudeRef.current
+      const standingLongitude = standAt?.longitude ?? reported?.longitude ?? longitudeRef.current
+      const standingLatitude = standAt?.latitude ?? reported?.latitude ?? latitudeRef.current
       const indicator = Number.isFinite(standingLongitude) && Number.isFinite(standingLatitude)
         ? { longitude: standingLongitude as number, latitude: standingLatitude as number }
         : undefined
       const snapshot = await snapshotFeaturesFromMapView(
-        view, instanceId, mapTypesRef.current, undefined, indicator, handle.evaluate
+        view, instanceId, mapTypesRef.current, undefined, indicator, handle.evaluate, moveDistanceRef.current
       )
       // A switch drops this query. Publishing it would put the previous
       // item's layers back into Data Sources after the new map had loaded.
@@ -2009,12 +2061,14 @@ function useBundledRuntime (
       // features that loaded. A settled view extent from the new item wins
       // over a read taken before that item's viewpoint was applied.
       const settled = navigationExtent?.current
-      const extent = settled && settled.itemId === mapItemId
+      const rawExtent = settled && settled.itemId === mapItemId
         ? settled.extent
         : await geographicExtentOf(drawnView)
+      const extent = rawExtent && usableNavigationExtent(...rawExtent)
       if (!stillThisMap()) return
       // The runtime keeps the fence across snapshots, and applies it when
-      // its map opens.
+      // its map opens. A wrapped world view is not sent: west must be less
+      // than east or the runtime rejects the call.
       if (extent) await handle.setNavigationExtent(extent)
       // Paint before publish. The publish can reject, and waiting on it left
       // the host renderer in place so the first load had no Audiom colors.
@@ -2022,27 +2076,32 @@ function useBundledRuntime (
       if (!stillThisMap()) return
       await handle.replaceSources(snapshot)
       if (!stillThisMap()) return
+      // Only after the runtime has the features. A failed publish must leave
+      // the next step willing to query again.
+      coverageRef.current = snapshot.coverage
       // A viewpoint that settled while the query was running replaces the
       // extent captured at the start of that query.
       const latestExtent = navigationExtent?.current
-      if (latestExtent && latestExtent.itemId === mapItemId && latestExtent.extent !== extent) {
-        await handle.setNavigationExtent(latestExtent.extent)
+      const latestFence = latestExtent && latestExtent.itemId === mapItemId
+        ? usableNavigationExtent(...latestExtent.extent)
+        : undefined
+      if (latestFence && latestFence !== extent) {
+        await handle.setNavigationExtent(latestFence)
       }
       // The first map reports the legend's statistic. Paint that field too.
       // A failed paint keeps the renderer just applied.
       await paintChoice(snapshot)
     }
-    void apply().catch((error: unknown) => {
+    ensureCoverage.current = (point) => apply(point)
+    const publish = (): Promise<void> => enqueueMotion.current(() => apply()).catch((error: unknown) => {
       // eslint-disable-next-line no-console
       console.error('Audiom feature snapshot failed', error)
     })
+    void publish()
     // A web map adds its operational layers after the view object exists.
     // Snapshot again when that collection changes, or the legend stays empty.
     layerHandle = map.allLayers?.on?.('change', () => {
-      void apply().catch((error: unknown) => {
-        // eslint-disable-next-line no-console
-        console.error('Audiom feature snapshot failed', error)
-      })
+      void publish()
     })
     // The legend changes the statistic and the pattern/color mode. Repaint
     // the snapshot already loaded. Querying again is what made recolor slow.
@@ -2057,6 +2116,7 @@ function useBundledRuntime (
     return () => {
       cancelled = true
       layerHandle?.remove?.()
+      ensureCoverage.current = async () => {}
       repaint.current = null
     }
   }, [handle, jimuMapView, surface, instanceId, rulesKey, visibilityKey])
