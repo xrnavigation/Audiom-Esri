@@ -495,8 +495,15 @@ export async function paintAudiomStyles (
   const layers = jimuMapView?.view?.map?.allLayers || jimuMapView?.map?.allLayers
   if (!layers || !snapshot) return
   // Before any await. A legend eye must not wait on a symbol reload, or the
-  // web map's statistic renderer draws for a frame.
-  layers.forEach((layer) => holdAudiomRenderer(layer as SymbolLayer))
+  // web map's statistic renderer draws for a frame. A class-breaks hold on a
+  // filtered choropleth is the blank map: do not put that paint back.
+  layers.forEach((layer) => {
+    const symbol = layer as SymbolLayer
+    // None must not put the last color or pattern renderer back before the
+    // flat fill is assigned.
+    if (mode === VectorStyleMode.None || mode === VectorStyleMode.Hidden) return
+    if (symbol.__audiomRenderer) holdAudiomRenderer(symbol)
+  })
   const queried = snapshot.queriedLayers || []
   const specs: LabelGraphicSpec[] = []
   layers.forEach((layer) => {
@@ -600,7 +607,7 @@ export async function paintAudiomStyles (
     if (!field) return
     const where = layer.definitionExpression || ''
     const cached = layer.__audiomPresentationCatalog
-    const signature = paintSignature(mode, layerType, Boolean(match.rulesRef), cached)
+    const signature = paintSignature(mode, layerType, Boolean(match.rulesRef), cached, field)
     // A loaded paint must not query again. The query refreshes the layer and
     // the web map renderer shows until the new symbols load.
     if (layer.__audiomPaintSignature === signature && layer.__audiomRenderer) {
@@ -632,7 +639,7 @@ export async function paintAudiomStyles (
     const layerType = source?.mapType || mapType
     const rulesApplied = Boolean(matched?.rulesRef)
     const catalog = catalogs.get(sourceId) || paintable.__audiomPresentationCatalog
-    const signature = paintSignature(mode, layerType, rulesApplied, catalog)
+    const signature = paintSignature(mode, layerType, rulesApplied, catalog, field)
     if (paintable.__audiomPaintSignature === signature && paintable.__audiomRenderer) {
       holdAudiomRenderer(paintable)
     } else if (applyAudiomSymbols(

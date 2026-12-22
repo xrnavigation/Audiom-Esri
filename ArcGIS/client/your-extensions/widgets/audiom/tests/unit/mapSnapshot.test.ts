@@ -1288,6 +1288,55 @@ describe('map snapshot', () => {
     }
   })
 
+  it('pages Hawaii tracts whole even though the state is wider than a county', async () => {
+    const where = "State = 'Hawaii'"
+    let geometry: unknown = 'unset'
+    const tracts = {
+      id: 'tracts',
+      title: 'Tract',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'NAME',
+      fields: [{ name: 'OBJECTID' }, { name: 'NAME' }, { name: 'B03002_001E' }],
+      definitionExpression: where,
+      fullExtent: {
+        xmin: -19851966,
+        ymin: 2144424,
+        xmax: -17232996,
+        ymax: 3299775,
+        spatialReference: { wkid: 102100 }
+      },
+      createQuery () {
+        return { where: this.definitionExpression || undefined }
+      },
+      queryFeatureCount () {
+        return Promise.resolve(436)
+      },
+      queryFeatures (query: { geometry?: unknown, outStatistics?: unknown }) {
+        if (query.outStatistics) return Promise.resolve({ features: [] })
+        geometry = query.geometry
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 1, NAME: 'Census Tract 201', B03002_001E: 1200 },
+            geometry: { rings: [[[-159.47, 22.12], [-159.46, 22.12], [-159.46, 22.13], [-159.47, 22.12]]] }
+          }]
+        })
+      }
+    }
+    const snapshot = await snapshotFeaturesFromMapView({
+      view: { extent: { xmin: -160, ymin: 21.5, xmax: -159, ymax: 22.5 } },
+      map: { allLayers: { forEach (fn) { fn(tracts) } } }
+    }, 'map-1', [
+      { id: 'tracts', title: 'Tract', enabled: true, mapType: 'heatmap' }
+    ], undefined, { longitude: -159.55, latitude: 22.07 })
+    expect(geometry).toBeNull()
+    expect(snapshot.coverage).toBe('layer')
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['Census Tract 201'])
+    expect(snapshot.sources.find((source) => source.id === 'tracts')?.recordCount).toBe(436)
+  })
+
   it('keeps a census State filter instead of reloading national tract tiles', async () => {
     const where = "State = 'Hawaii'"
     const counted: string[] = []

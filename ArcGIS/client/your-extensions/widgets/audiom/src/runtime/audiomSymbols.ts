@@ -37,6 +37,13 @@ export interface SymbolLayer {
   renderer?: { type?: string, kind?: string, symbol?: unknown }
   /** Published filter. A geographic clause is not an indoor floor. */
   definitionExpression?: string | null
+  /** Service drawing. Class breaks on a missing field erase this choropleth. */
+  sourceJSON?: { drawingInfo?: { renderer?: { type?: string } } }
+  /** Furthest scale the service draws. 0 means no limit. */
+  minScale?: number
+  /** Columns the layer view keeps. A class-breaks field missing here draws nothing. */
+  outFields?: string[] | null
+  refresh?: () => void
   /** Host renderer captured the first time Audiom paints this layer. */
   __audiomOriginalRenderer?: { type?: string } | unknown
   /** Distinct category values already read for this filter. */
@@ -73,8 +80,12 @@ export interface SymbolModules {
   SimpleFillSymbol: new (properties: unknown) => unknown
   SimpleLineSymbol: new (properties: unknown) => unknown
   SimpleMarkerSymbol: new (properties: unknown) => unknown
-  UniqueValueRenderer: new (properties: unknown) => unknown
-  ClassBreaksRenderer?: new (properties: unknown) => unknown
+  UniqueValueRenderer: (new (properties: unknown) => unknown) & {
+    fromJSON?: (json: unknown) => unknown
+  }
+  ClassBreaksRenderer?: (new (properties: unknown) => unknown) & {
+    fromJSON?: (json: unknown) => unknown
+  }
   PictureFillSymbol?: new (properties: unknown) => unknown
   SimpleRenderer?: new (properties: unknown) => unknown
 }
@@ -90,6 +101,9 @@ export enum VectorStyleMode {
 
 const DEFAULT_FILL = '#7bbf75'
 const DEFAULT_GREY = '#b0b0b0'
+/** The embed's fill when Show Colors and Show Patterns are both off. */
+const NONE_FILL = '#9ca3af'
+const NONE_STROKE = '#202020'
 const STYLE_FIELD = 'audiomStyle'
 
 /**
@@ -396,6 +410,16 @@ function paletteIndexFor (
   return ((requested % HEATMAP_RAMPS.length) + HEATMAP_RAMPS.length) % HEATMAP_RAMPS.length
 }
 
+/** An identifier or a shape measure is not the heatmap statistic. */
+function isHeatmapMeasure (key: string): boolean {
+  if (key === STYLE_FIELD) return false
+  const name = key.toLowerCase()
+  if (name === 'objectid' || name === 'fid' || name === 'geoid' || name === 'geoid10') return false
+  if (name.endsWith('id') || name.endsWith('_id')) return false
+  if (name === 'aland' || name === 'awater' || name.includes('shape__')) return false
+  return true
+}
+
 /**
  * A varying numeric column. When field is set, only that column is used.
  * Extent is the service min/max when the snapshot has it, else the page.
@@ -411,7 +435,9 @@ export function heatmapField (
     const attributes = feature.attributes || {}
     for (const [key, value] of Object.entries(attributes)) {
       if (field && key !== field) continue
-      if (key === 'OBJECTID' || key === 'objectid' || key === STYLE_FIELD) continue
+      // GEOID is a tract id. Painting it makes every island one hatch.
+      // The weather map colors a real category; a heatmap colors a measure.
+      if (!field && !isHeatmapMeasure(key)) continue
       const parsed = finiteNumber(value)
       if (parsed == null) continue
       const column = columns.get(key) || []
@@ -420,8 +446,11 @@ export function heatmapField (
     }
   }
   let best: HeatmapPaint | null = null
+  let bestRank = Number.POSITIVE_INFINITY
   columns.forEach((values, name) => {
-    if (best) return
+    // Total population, not the first race column in the attribute bag.
+    const rank = field ? 0 : (/001E$/i.test(name) ? 0 : /E$/i.test(name) ? 1 : 2)
+    if (best && rank >= bestRank) return
     const extent = extents?.[name]
     const pageMin = Math.min(...values)
     const pageMax = Math.max(...values)
@@ -433,6 +462,7 @@ export function heatmapField (
     const max = extentMin === extentMax && pageMin !== pageMax ? pageMax : extentMax
     const breaks = breaksBetween(min, max)
     if (!breaks.length) return
+    bestRank = rank
     best = {
       field: name,
       breaks,
@@ -494,13 +524,109 @@ function classBreaksFor (
  * plus a geographic where clause. Covering that reloads national tiles and
  * leaves holes in the islands. A floor clause is not that choropleth.
  */
+function geographicFilter (layer: SymbolLayer): boolean {
+  const expression = layer.definitionExpression
+  if (typeof expression !== 'string' || !expression.trim()) return false
+  return !/level|floor/i.test(expression)
+}
+
+function serviceDrawing (layer: SymbolLayer): { type?: string } | null {
+  const drawing = layer.sourceJSON?.drawingInfo?.renderer
+  return drawing && typeof drawing === 'object' ? drawing : null
+}
+
+function serviceChoropleth (layer: SymbolLayer): boolean {
+  const type = serviceDrawing(layer)?.type
+  return type === 'uniqueValue' || type === 'unique-value' ||
+    type === 'classBreaks' || type === 'class-breaks'
+}
+
 function keepHostThematic (layer: SymbolLayer): boolean {
   const host = (layer.__audiomOriginalRenderer ?? layer.renderer) as { type?: string } | undefined
   const type = host?.type
   if (type !== 'unique-value' && type !== 'class-breaks') return false
-  const expression = layer.definitionExpression
-  if (typeof expression !== 'string' || !expression.trim()) return false
-  return !/level|floor/i.test(expression)
+  return geographicFilter(layer)
+}
+
+function liftPublishedScale (layer: SymbolLayer): void {
+  if (typeof layer.minScale === 'number' && layer.minScale > 0) layer.minScale = 0
+}
+
+function releaseHeldRenderer (layer: SymbolLayer): void {
+  layer.__audiomRenderer = undefined
+  layer.__audiomPaintSignature = undefined
+}
+
+/**
+ * Neither toggle is on. The embed draws a flat grey fill and no pattern.
+ * Returning without assigning leaves the last picture-fill on screen.
+ */
+function assignUnstyledRenderer (
+  layer: SymbolLayer,
+  modules: SymbolModules,
+  hidden: boolean
+): boolean {
+  const color = hidden ? [0, 0, 0, 0] : NONE_FILL
+  const stroke = hidden ? [0, 0, 0, 0] : NONE_STROKE
+  const width = hidden ? 0 : 1
+  const outline = new modules.SimpleLineSymbol({ color: stroke, width })
+  const geometry = layer.geometryType
+  const symbol = geometry === 'polyline'
+    ? new modules.SimpleLineSymbol({ color: stroke, width: hidden ? 0 : 3 })
+    : geometry === 'point' || geometry === 'multipoint'
+      ? new modules.SimpleMarkerSymbol({ color, size: hidden ? 0 : 8, outline })
+      : new modules.SimpleFillSymbol({ color, outline, style: 'solid' })
+  releaseHeldRenderer(layer)
+  if (layer.__audiomOriginalRenderer === undefined) {
+    layer.__audiomOriginalRenderer = layer.renderer
+  }
+  const renderer = modules.SimpleRenderer
+    ? new modules.SimpleRenderer({ symbol })
+    : { type: 'simple', symbol }
+  layer.renderer = renderer as SymbolLayer['renderer']
+  return true
+}
+
+/**
+ * Class breaks on a column the feature tiles do not carry draw nothing.
+ * The service drawing does. Prefer a renderer object Audiom saved; otherwise
+ * rebuild the published drawing. A plain constructor call drops the symbols.
+ */
+function restoreServiceChoropleth (layer: SymbolLayer, modules: SymbolModules): boolean {
+  const drawing = serviceDrawing(layer)
+  if (!drawing) return false
+  const publishedBreaks = drawing.type === 'classBreaks' || drawing.type === 'class-breaks'
+  const ctor = publishedBreaks ? modules.ClassBreaksRenderer : modules.UniqueValueRenderer
+  if (typeof ctor?.fromJSON !== 'function') return false
+  releaseHeldRenderer(layer)
+  layer.renderer = ctor.fromJSON(drawing) as SymbolLayer['renderer']
+  delete layer.__audiomOriginalRenderer
+  return true
+}
+
+/**
+ * A filtered heatmap already has a choropleth. Do not cover it, and do not
+ * keep a class-breaks paint that blanked it. A geographic filter is drawn
+ * at every zoom: the published minScale hides the tracts on a state view.
+ */
+export function preserveServiceChoropleth (
+  layer: SymbolLayer | null | undefined,
+  modules?: SymbolModules
+): boolean {
+  if (!layer || (!geographicFilter(layer) && !serviceChoropleth(layer))) return false
+  const current = layer.renderer?.type
+  const held = (layer.__audiomRenderer as { type?: string } | undefined)?.type
+  if (current === 'class-breaks' || held === 'class-breaks') releaseHeldRenderer(layer)
+  if (geographicFilter(layer)) liftPublishedScale(layer)
+  if (current !== 'class-breaks') return true
+  const saved = layer.__audiomOriginalRenderer as { type?: string } | undefined
+  if (saved?.type === 'unique-value' || saved?.type === 'class-breaks') {
+    layer.renderer = saved as SymbolLayer['renderer']
+    delete layer.__audiomOriginalRenderer
+    return true
+  }
+  if (modules) restoreServiceChoropleth(layer, modules)
+  return true
 }
 
 function restoreHostRenderer (layer: SymbolLayer): void {
@@ -723,7 +849,12 @@ export function applyAudiomSymbols (
   visualStyle = '',
   catalog?: PresentationCatalog
 ): boolean {
-  if (!layer || mode === VectorStyleMode.None || mode === VectorStyleMode.Hidden) return false
+  if (!layer) return false
+  // Both legend toggles off. Clear the held picture-fill first, or the
+  // renderer watch puts the last disabled style back.
+  if (mode === VectorStyleMode.None || mode === VectorStyleMode.Hidden) {
+    return assignUnstyledRenderer(layer, modules, mode === VectorStyleMode.Hidden)
+  }
   // Indoor is colors only. The rules file still stamps fill-pattern, and the
   // heatmap legend can ask for patterns, but an indoor floor plan has no use
   // for those tiles.
@@ -751,13 +882,14 @@ export function applyAudiomSymbols (
   // stamped. Travel and indoor get the embed's category colors and patterns.
   // A transparent host fill draws no layer. A rules file that excluded every
   // feature must not cover those holes. A naming-only rules file must not
-  // block the heatmap choropleth. A filtered host choropleth stays in place.
+  // block the heatmap choropleth. Hawaii must take this path too: the host
+  // unique-value fill has no pattern, which is not the weather-map paint.
+  if (!styled.length && type !== 'heatmap' && keepHostThematic(layer)) {
+    restoreHostRenderer(layer)
+    return false
+  }
   if (!styled.length && rulesApplied && type !== 'heatmap') return false
   if (!styled.length && type && type !== 'heatmap') {
-    if (keepHostThematic(layer)) {
-      restoreHostRenderer(layer)
-      return false
-    }
     // The legend chooses colors, patterns, or both. An indoor floor plan
     // still drops patterns on a rules paint, but an unstyled layer keeps
     // the pair the embed draws for each category.
@@ -772,10 +904,20 @@ export function applyAudiomSymbols (
       paint = heatmapField(features, undefined, extents, paletteIndex)
     }
     const renderer = paint ? classBreaksFor(modules, layer.geometryType, paint, paintMode) : null
-    if (!renderer) return false
+    if (!renderer || !paint) return false
     if (layer.__audiomOriginalRenderer === undefined) {
       layer.__audiomOriginalRenderer = layer.renderer
     }
+    // The feature tiles omit a statistic they were not asked for, and class
+    // breaks on that column then draw no polygon. Ask for it before the
+    // picture-fill renderer is assigned, the same way a Name field is already
+    // on the weather zones.
+    const requested = layer.outFields
+    if (!requested || (!requested.includes('*') && !requested.includes(paint.field))) {
+      layer.outFields = ['*']
+      layer.refresh?.()
+    }
+    if (geographicFilter(layer)) liftPublishedScale(layer)
     layer.renderer = renderer
     return true
   }
@@ -823,9 +965,10 @@ export function paintSignature (
   mode: VectorStyleMode,
   mapType: string | undefined,
   rulesApplied: boolean,
-  catalog?: { field: string, values: readonly string[] }
+  catalog?: { field: string, values: readonly string[] },
+  field?: string
 ): string {
-  return `${mode}|${mapType || ''}|${rulesApplied ? 1 : 0}|${catalog?.field || ''}|${catalog?.values.length || 0}`
+  return `${mode}|${mapType || ''}|${rulesApplied ? 1 : 0}|${field || ''}|${catalog?.field || ''}|${catalog?.values.length || 0}`
 }
 
 /**

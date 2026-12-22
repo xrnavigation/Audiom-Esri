@@ -938,6 +938,23 @@ function publishWhenViewSettled (
 }
 
 /** True when settings hold a place, not the unset 0,0 default. */
+/** Let a slow feature service finish before a second snapshot. A timeout is not a failure. */
+async function waitForOperationalLayers (map: {
+  allLayers?: { forEach: (fn: (layer: unknown) => void) => void }
+}): Promise<void> {
+  const pending: Array<Promise<unknown>> = []
+  map.allLayers?.forEach((layer) => {
+    const item = layer as { when?: () => Promise<unknown>, type?: string, id?: string }
+    if (item.id === 'audiom-avatar' || item.type === 'tile' || item.type === 'vector-tile') return
+    if (typeof item.when !== 'function') return
+    pending.push(Promise.race([
+      item.when(),
+      new Promise((resolve) => { setTimeout(resolve, 20000) })
+    ]))
+  })
+  await Promise.all(pending)
+}
+
 function hasMapCenter (longitude?: number, latitude?: number): boolean {
   if (longitude == null || latitude == null) return false
   if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) return false
@@ -1865,6 +1882,8 @@ function useBundledRuntime (
     `${item.id || item.title || item.url || ''}:${item.enabled === false ? '0' : item.enabled === true ? '1' : ''}`
   ).join('|')
   const loadedSnapshot = useRef<MapSnapshot | null>(null)
+  // One extra query when a bound source published a count and no tracts.
+  const retriedEmptySnapshot = useRef('')
   // `layer` means a step can name any plot already. An extent is the
   // neighborhood last queried; a step outside it waits for that plot.
   const coverageRef = useRef<SpeechCoverage | undefined>(undefined)
@@ -1887,6 +1906,7 @@ function useBundledRuntime (
     snapshotItemId.current = mapItemId
     loadedSnapshot.current = null
     coverageRef.current = undefined
+    retriedEmptySnapshot.current = ''
     motion.current = Promise.resolve()
   }
   // The Map Type effect must not depend on the surface. A new surface
@@ -2104,9 +2124,26 @@ function useBundledRuntime (
       const indicator = Number.isFinite(standingLongitude) && Number.isFinite(standingLatitude)
         ? { longitude: standingLongitude as number, latitude: standingLatitude as number }
         : undefined
-      const snapshot = await snapshotFeaturesFromMapView(
+      let snapshot = await snapshotFeaturesFromMapView(
         view, instanceId, mapTypesRef.current, undefined, indicator, handle.evaluate, moveDistanceRef.current
       )
+      // A wide census layer can publish its service total before its rings
+      // are queried, and a slow layer.when() used to give up empty. Ask once
+      // more after the operational layers finish loading.
+      const hints = mapTypesRef.current || []
+      const missed = snapshot.sources.some((source) => {
+        const hint = hints.find((item) => item.id === source.id || item.title === source.name)
+        return hint?.enabled !== false && source.disposition === 'bound' && source.records.length === 0
+      })
+      if (missed && retriedEmptySnapshot.current !== mapItemId) {
+        retriedEmptySnapshot.current = mapItemId || ''
+        await waitForOperationalLayers(map)
+        if (!cancelled && snapshotItemId.current === mapItemId) {
+          snapshot = await snapshotFeaturesFromMapView(
+            view, instanceId, mapTypesRef.current, undefined, indicator, handle.evaluate, moveDistanceRef.current
+          )
+        }
+      }
       // A switch drops this query. Publishing it would put the previous
       // item's layers back into Data Sources after the new map had loaded.
       const stillThisMap = () => !cancelled && snapshotItemId.current === mapItemId

@@ -312,6 +312,79 @@ describe('audiom symbols', () => {
     expect(layer.__audiomOriginalRenderer).toBeUndefined()
   })
 
+  it('paints Hawaii tracts with the same picture-fill class breaks as the weather polygons', () => {
+    const host = { type: 'unique-value' }
+    const features = [1, 2, 3, 4, 5].map((value) => ({
+      attributes: {
+        OBJECTID: value,
+        NAME: `Tract ${value}`,
+        B03002_001E: value * 100,
+        ruleType: 'geographic'
+      }
+    }))
+    const layer = {
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      renderer: host,
+      definitionExpression: "State = 'Hawaii'",
+      minScale: 5073222,
+      features
+    }
+    expect(applyAudiomSymbols(
+      layer, modules, features, VectorStyleMode.Both, 'B03002_001E', undefined, 0, 'heatmap', true
+    )).toBe(true)
+    expect(layer.renderer).not.toBe(host)
+    expect((layer.renderer as FakeSymbol).properties).toMatchObject({ field: 'B03002_001E' })
+    expect(layer.outFields).toEqual(['*'])
+    expect(layer.minScale).toBe(0)
+  })
+
+  it('clears the last color or pattern when both legend toggles are off', () => {
+    const features = [1, 2, 3, 4, 5].map((value) => ({
+      attributes: { OBJECTID: value, B03002_001E: value * 1000 }
+    }))
+    const layer = {
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      renderer: { type: 'unique-value' },
+      features,
+      __audiomRenderer: { type: 'class-breaks' }
+    }
+    expect(applyAudiomSymbols(
+      layer, modules, features, VectorStyleMode.Both, 'B03002_001E', undefined, 0, 'heatmap'
+    )).toBe(true)
+    const patterned = layer.renderer
+    expect(applyAudiomSymbols(
+      layer, modules, features, VectorStyleMode.None, 'B03002_001E', undefined, 0, 'heatmap'
+    )).toBe(true)
+    expect(layer.renderer).not.toBe(patterned)
+    expect(layer.__audiomRenderer).toBeUndefined()
+    const painted = layer.renderer as { type: string, symbol: FakeSymbol }
+    expect(painted.type).toBe('simple')
+    expect(painted.symbol.properties).toMatchObject({ color: '#9ca3af', style: 'solid' })
+    expect((painted.symbol.properties as { url?: string }).url).toBeUndefined()
+  })
+
+  it('bakes a pattern tile into each heatmap class, matching the weather picture fills', () => {
+    const features = [1, 2, 3, 4, 5].map((value) => ({
+      attributes: { OBJECTID: value, B03002_001E: value * 1000 }
+    }))
+    const layer = {
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      renderer: { type: 'unique-value' },
+      definitionExpression: "State = 'Hawaii'",
+      features
+    }
+    expect(applyAudiomSymbols(
+      layer, modules, features, VectorStyleMode.Both, 'B03002_001E', undefined, 0, 'heatmap', true
+    )).toBe(true)
+    const painted = layer.renderer as FakeSymbol
+    const infos = (painted.properties as { classBreakInfos?: Array<{ symbol: FakeSymbol }> }).classBreakInfos
+    expect(infos?.[0].symbol.properties).toMatchObject({ width: 16, height: 16 })
+    expect(String((infos?.[0].symbol.properties as { url?: string }).url)).toContain('data:image/svg+xml')
+  })
+
   it('paints the statistic when a rules file only names the tracts', () => {
     const host = { type: 'unique-value' }
     const features = [1, 2, 3, 4, 5].map((value) => ({

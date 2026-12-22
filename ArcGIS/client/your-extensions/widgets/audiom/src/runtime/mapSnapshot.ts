@@ -216,6 +216,13 @@ const INDOOR_FEATURE_CAP = 5000
 const HEATMAP_FEATURE_CAP = 8000
 /** Wider than a large county. Not downloaded whole, and not filtered by the camera. */
 const WIDE_SPAN_DEGREES = 2
+/**
+ * A filtered extract this small is the map the user is on, even when the
+ * state is wider than a county. Hawaii's 436 tracts are this. The US weather
+ * zones are 4157 and stay a neighborhood. An unfiltered national count does
+ * not use this cap.
+ */
+const LOCAL_FILTERED_CAP = 2000
 /** Steps kept around the avatar so the next step is already named. */
 const NEIGHBORHOOD_STEPS = 8
 /** Floor so a 1 m step still contains the polygon underfoot. */
@@ -899,9 +906,12 @@ async function queryLayerFeatures (
     // map. A wide extract is neither, even when its count would fit a city:
     // the US weather zones are 4157 polygons, and the camera at zoom 2 is
     // the continent. Camera extent never chooses those features.
+    // A filtered count at or under LOCAL_FILTERED_CAP is still the whole
+    // map. Hawaii spans more than two degrees, and treating that as a wide
+    // extract published the service total with no tract records.
     const pageWhole = indoor
       ? filteredCount <= INDOOR_FEATURE_CAP
-      : !wide && filteredCount > 0 && filteredCount <= HEATMAP_FEATURE_CAP
+      : filteredCount > 0 && filteredCount <= (wide ? LOCAL_FILTERED_CAP : HEATMAP_FEATURE_CAP)
     const neighborhood = !pageWhole && (wide || filteredCount > (indoor ? INDOOR_FEATURE_CAP : HEATMAP_FEATURE_CAP))
       ? speechNeighborhood(indicator, stepMeters, viewExtent)
       : undefined
