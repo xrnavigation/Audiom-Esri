@@ -149,6 +149,8 @@ cd ./ArcGIS/client/your-extensions/widgets/audiom
 npm ci
 ```
 
+`python utils/xrn_packages.py local` points those two packages at the sibling Audiom-Embedder and Audiom-Front-End checkouts. `python utils/xrn_packages.py remote` puts the published versions back. Do not commit the package.json or lockfile changes.
+
 `pnpm ci` in `ArcGIS/client` installs that folder. Its `.npmrc` is committed and sends `@xrnavigation` to GitHub Packages. Set `NODE_AUTH_TOKEN` to a GitHub token with `read:packages` (for example `gh auth token`) before that install. Do not put the token itself in the file.
 
 Experience Builder does not load the widget `webpack.config.js`. After every extract, `utils/setup_arcgis.py` copies `client/your-extensions/widgets/audiom/exb-webpack/` onto `client/webpack/`. Edit the overlay there, not the extracted copy. The overlay stops the build when the runtime package is not installed. Development leaves the runtime's `import()` calls as chunks so the builder tab does not freeze parsing one inlined program; the published build inlines them.
