@@ -219,9 +219,10 @@ function unquote (literal: string): string {
 }
 
 function sqlLiteral (value: string, sample?: string): string {
-  if (sample != null && /^-?\d+(?:\.\d+)?$/.test(sample) && /^-?\d+(?:\.\d+)?$/.test(value)) {
-    return value
-  }
+  const numeric = /^-?\d+(?:\.\d+)?$/
+  // No sample: a bare number stays numeric. A guid or a name is quoted.
+  if (sample == null) return numeric.test(value) ? value : sqlString(value)
+  if (numeric.test(sample) && numeric.test(value)) return value
   return sqlString(value)
 }
 
@@ -477,6 +478,66 @@ export async function reapplyFloorFilters (view: EsriFloorView | null | undefine
     if (clause === undefined) return Promise.resolve()
     return applyViewFilter(view, layer, clause)
   }))
+}
+
+/** The legend eye is off, even if a click has not finished putting `visible` back. */
+export function layerEyeIsOff (layer: EsriLayerLike): boolean {
+  return intendedVisible.get(layer) === false || layer.visible === false
+}
+
+function readFilterWhere (filter: { where?: string } | null | undefined): string | null {
+  const where = filter?.where
+  return typeof where === 'string' && where.trim() ? where.trim() : null
+}
+
+async function readLayerViewWhere (
+  view: EsriFloorView | null | undefined,
+  layer: EsriLayerLike
+): Promise<string | null> {
+  if (typeof view?.whenLayerView !== 'function') return null
+  try {
+    const layerView = await view.whenLayerView(layer)
+    if (!layerView) return null
+    if ((layerView as { visible?: boolean }).visible === false) return '1=0'
+    return readFilterWhere(layerView.filter)
+  } catch {
+    return null
+  }
+}
+
+function whereFromDrawnFloors (
+  view: EsriFloorView | null | undefined,
+  layer: EsriFloorLayer
+): string | null {
+  const allowed = view ? floorValues.get(view) : undefined
+  if (!allowed?.size) return null
+  const clauses: string[] = []
+  for (const [field, values] of allowed) {
+    const name = fieldName(layer, field)
+    if (!name || !values.size) continue
+    const list = [...values]
+    clauses.push(list.length === 1
+      ? `${name} = ${sqlLiteral(list[0])}`
+      : `${name} IN (${list.map((value) => sqlLiteral(value)).join(', ')})`)
+  }
+  return clauses.length ? clauses.join(' AND ') : null
+}
+
+/**
+ * The where for features this view is drawing. The floor filter is a layer-view
+ * filter, so a layer query without it names every stacked floor. Null means
+ * the layer has no extra floor constraint.
+ */
+export async function visibleFeatureWhere (
+  view: EsriFloorView | null | undefined,
+  layer: EsriFloorLayer
+): Promise<string | null> {
+  if (layerEyeIsOff(layer)) return '1=0'
+  const drawn = await readLayerViewWhere(view, layer)
+  if (drawn) return drawn
+  const remembered = floorClause.has(layer) ? floorClause.get(layer) ?? null : undefined
+  if (typeof remembered === 'string' && remembered.trim()) return remembered.trim()
+  return whereFromDrawnFloors(view, layer)
 }
 
 /**

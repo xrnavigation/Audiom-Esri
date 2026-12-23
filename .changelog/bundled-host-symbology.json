@@ -1,0 +1,6 @@
+{
+	"id": "bundled-host-symbology",
+	"category": "Fixed",
+	"summary": "The bundled map gives each category the embed's color and pattern, and lists them.",
+	"details": "Travel and indoor layers with no rules file were painted from the loaded neighborhood, so the rest of a national layer shared one symbol. The legend also offered a statistic the embed does not show. Each category value is now read from the service and painted with the embed's color and pattern pair, including the embed's 0.8 fill opacity when both are on. Turning a layer off and on keeps that renderer, so the web map's statistic symbols do not flash. The legend lists the categories, with View full legend, and a travel map does not show a Statistic select. A filtered census renderer is left in place."
+}

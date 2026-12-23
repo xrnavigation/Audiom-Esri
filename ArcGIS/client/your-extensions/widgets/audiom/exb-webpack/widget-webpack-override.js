@@ -20,6 +20,7 @@ const widgetModules = path.join(WIDGET_ROOT, 'node_modules')
 const hostJsxRuntime = path.join(__dirname, 'host-jsx-runtime.js')
 // Resolved beside its source so its own imports find the widget's packages.
 const layerloaderRules = path.join(WIDGET_ROOT, 'exb-webpack', 'layerloader-rules.js')
+const browserFetch = path.join(WIDGET_ROOT, 'exb-webpack', 'browser-fetch.js')
 // The widget and everything it installs. Plain CSS in the runtime package is
 // already compiled into its modules, so no stylesheet rule is needed here.
 const WIDGET_CODE = /widgets[\\/]audiom[\\/].+\.[cm]?[jt]sx?$/
@@ -116,6 +117,69 @@ function ignoreEmptyWidgetDistCopy (config) {
   }
 }
 
+function widgetBundle(outputPath) {
+  return path.join(outputPath, 'widgets', 'audiom', 'dist', 'runtime', 'widget.js')
+}
+
+/** A real widget bundle is several megabytes. A missing-module stub is not. */
+const MIN_LOADABLE_BUNDLE_BYTES = 5 * 1024 * 1024
+const BUNDLE_SCAN_CHUNK_BYTES = 256 * 1024
+const MISSING_RUNTIME = "Cannot find module '@xrnavigation/audiom-runtime"
+
+/** A compile that could not see the runtime must not replace the working widget. */
+function bundleIsLoadable(file) {
+  if (!fs.existsSync(file)) return false
+  const stat = fs.statSync(file)
+  if (stat.size < MIN_LOADABLE_BUNDLE_BYTES) return false
+  const fd = fs.openSync(file, 'r')
+  try {
+    const chunk = Buffer.alloc(BUNDLE_SCAN_CHUNK_BYTES)
+    let offset = 0
+    while (offset < stat.size) {
+      const read = fs.readSync(fd, chunk, 0, chunk.length, offset)
+      if (read <= 0) break
+      const text = chunk.toString('utf8', 0, read)
+      if (text.includes('webpackMissingModule') || text.includes(MISSING_RUNTIME)) {
+        return false
+      }
+      offset += read
+    }
+    return true
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
+function keepLastGoodWidget(config) {
+  config.plugins = (config.plugins || []).concat([{
+    apply(compiler) {
+      const backupOf = (file) => file + '.last-good'
+      const remember = (file) => {
+        if (!bundleIsLoadable(file)) return
+        fs.copyFileSync(file, backupOf(file))
+      }
+      compiler.hooks.watchRun.tap('AudiomKeepWidget', () => {
+        if (compiler.outputPath) remember(widgetBundle(compiler.outputPath))
+      })
+      compiler.hooks.beforeRun.tap('AudiomKeepWidget', () => {
+        if (compiler.outputPath) remember(widgetBundle(compiler.outputPath))
+      })
+      compiler.hooks.afterEmit.tap('AudiomKeepWidget', () => {
+        if (!compiler.outputPath) return
+        const file = widgetBundle(compiler.outputPath)
+        const backup = backupOf(file)
+        if (bundleIsLoadable(file)) {
+          fs.copyFileSync(file, backup)
+          return
+        }
+        if (!fs.existsSync(backup)) return
+        fs.copyFileSync(backup, file)
+        console.error('Audiom webpack: kept the last good widget. This compile could not load the runtime package.')
+      })
+    }
+  }])
+}
+
 function aliasAudiomRuntime (config) {
   if (!config.resolve) config.resolve = {}
   const aliases = {
@@ -140,11 +204,23 @@ function aliasAudiomRuntime (config) {
   aliasInstalled(aliases, '@xrnavigation/layerloader/rules/mapboxRuleProcessor', '@xrnavigation/layerloader/dist/rules/mapboxRuleProcessor.js')
   aliasInstalled(aliases, '@xrnavigation/layerloader/rules/materializeRuntimeRuleSet', '@xrnavigation/layerloader/dist/rules/materializeRuntimeRuleSet.js')
   aliasInstalled(aliases, '@xrnavigation/layerloader/esriStatisticFields', '@xrnavigation/layerloader/dist/esriStatisticFields.js')
+  // The runtime export is import-only. This webpack resolves the widget as
+  // require, which then finds no target and emits "Cannot find module".
+  const runtimeDist = path.join(widgetModules, '@xrnavigation', 'audiom-runtime', 'dist')
+  for (const entry of ['in-process', 'labels', 'contract', 'index']) {
+    const file = path.join(runtimeDist, entry + '.js')
+    if (fs.existsSync(file)) aliases['@xrnavigation/audiom-runtime/' + entry + '$'] = file
+  }
   // npm leaves empty node_modules/@turf folders inside turf packages. Webpack
   // stops there instead of using the hoisted package, then fails opening a
   // nested @turf/meta that was never installed.
   widgetPackage(aliases, '@turf', '@turf')
+  // The OSM loader requires node-fetch, which imports node: schemes this
+  // webpack cannot read. The page already has fetch.
+  aliases['node-fetch'] = browserFetch
+  aliases['node-fetch$'] = browserFetch
   config.resolve.alias = Object.assign({}, config.resolve.alias, aliases)
+  watchRuntimePackage(config)
   const extensions = config.resolve.extensions || []
   if (!extensions.includes('.ts')) {
     config.resolve.extensions = ['.ts', '.tsx'].concat(extensions)
@@ -168,6 +244,9 @@ function aliasAudiomRuntime (config) {
       const request = ctx && ctx.request
       if (request === 'hls.js' || request === 'maplibre-gl' || request === 'next' || request === 'next/router') {
         return callback(null, 'commonjs ' + request)
+      }
+      if (typeof request === 'string' && request.startsWith('node:')) {
+        return callback(null, 'var {}')
       }
       if (request === 'react/jsx-runtime' || request === 'react/jsx-dev-runtime' ||
           request === 'react/jsx-runtime.js' || request === 'react/jsx-dev-runtime.js') {
@@ -222,6 +301,7 @@ function aliasAudiomRuntime (config) {
   // program is large enough to freeze the builder tab while the widget loads.
   // Local chunks are served from this client.
   ignoreEmptyWidgetDistCopy(config)
+  keepLastGoodWidget(config)
   if (process.env.NODE_ENV !== 'development' && webpackSupportsEagerImports()) {
     config.module.rules.push({
       test: WIDGET_CODE,
@@ -236,20 +316,62 @@ function aliasAudiomRuntime (config) {
 }
 
 function webpackSupportsEagerImports () {
+  return webpackSchemaIncludes('"dynamicImportMode"', 'dynamicImportMode')
+}
+
+/** unmanagedPaths is not in the snapshot schema Experience Builder 1.12–1.14 validate. */
+function webpackSupportsUnmanagedPaths () {
+  return webpackSchemaIncludes('"unmanagedPaths"', 'unmanagedPaths')
+}
+
+function webpackSchemaIncludes (schemaToken, checkToken) {
   try {
     const dir = path.dirname(require.resolve('webpack/package.json'))
     const schema = path.join(dir, 'schemas', 'WebpackOptions.json')
     if (fs.existsSync(schema)) {
-      return fs.readFileSync(schema, 'utf8').includes('"dynamicImportMode"')
+      return fs.readFileSync(schema, 'utf8').includes(schemaToken)
     }
     const check = path.join(dir, 'schemas', 'WebpackOptions.check.js')
-    return fs.existsSync(check) && fs.readFileSync(check, 'utf8').includes('dynamicImportMode')
+    return fs.existsSync(check) && fs.readFileSync(check, 'utf8').includes(checkToken)
   } catch (err) {
     return false
   }
 }
 
-module.exports = function (webpackConfigs) {
+const RUNTIME_SNAPSHOT = /[\\/]@xrnavigation[\\/]audiom-runtime[\\/]/
+// A later node_modules segment, as in a pnpm path, must not keep the package managed.
+const MANAGED_EXCEPT_RUNTIME = /[\\/]node_modules[\\/](?!.*@xrnavigation[\\/]audiom-runtime[\\/])/
+
+function coversNodeModules (pattern) {
+  if (pattern instanceof RegExp) return pattern.source.includes('node_modules')
+  return typeof pattern === 'string' && pattern.split(/[/\\]/).includes('node_modules')
+}
+
+/**
+ * node_modules is immutable during watch. The runtime is a local package, so a
+ * rebuild of its dist must invalidate this compilation. 1.12–1.14 reject
+ * unmanagedPaths, so those builds leave the package out of managedPaths.
+ */
+function watchRuntimePackage (config, supportsUnmanaged) {
+  config.snapshot = config.snapshot || {}
+  const useUnmanaged = supportsUnmanaged === undefined
+    ? webpackSupportsUnmanagedPaths()
+    : supportsUnmanaged
+  if (useUnmanaged) {
+    const unmanaged = Array.isArray(config.snapshot.unmanagedPaths)
+      ? config.snapshot.unmanagedPaths.slice()
+      : []
+    unmanaged.push(RUNTIME_SNAPSHOT)
+    config.snapshot.unmanagedPaths = unmanaged
+    return
+  }
+  const managed = (Array.isArray(config.snapshot.managedPaths) ? config.snapshot.managedPaths : [])
+    .filter((pattern) => !coversNodeModules(pattern))
+  managed.push(MANAGED_EXCEPT_RUNTIME)
+  config.snapshot.managedPaths = managed
+}
+
+function overlay (webpackConfigs) {
   // 1.16+ passes the array from getWidgetsWebpackConfigs. 1.12–1.15 pass
   // the single object from getWidgetsWebpackConfig.
   const configs = Array.isArray(webpackConfigs) ? webpackConfigs : [webpackConfigs]
@@ -258,3 +380,6 @@ module.exports = function (webpackConfigs) {
   })
   return webpackConfigs
 }
+
+overlay.watchRuntimePackage = watchRuntimePackage
+module.exports = overlay

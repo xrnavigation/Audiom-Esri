@@ -50,3 +50,58 @@ export function lonLatToWebMercator (longitude: number, latitude: number): { x: 
     y: Math.log(Math.tan(Math.PI / 4 + latitude * Math.PI / 360)) * WEB_MERCATOR_HALF_WORLD / Math.PI
   }
 }
+
+/** Web Mercator does not reach the poles. A zoomed-out view's y is past this. */
+const MERCATOR_LATITUDE_LIMIT = 85.05112878
+
+/**
+ * A runtime navigation fence, [west, south, east, north]. Esri wraps a view
+ * wider than the world, such as zoom 2, into ±180, so the west corner comes
+ * back east of the east corner. That box is rejected. A wrapped or worldwide
+ * view fences to the world instead of being sent as west > east.
+ */
+export function usableNavigationExtent (
+  west?: number,
+  south?: number,
+  east?: number,
+  north?: number
+): [number, number, number, number] | undefined {
+  if (west == null || south == null || east == null || north == null) return undefined
+  if (![west, south, east, north].every((value) => Number.isFinite(value))) return undefined
+  const longitudes = west < east
+    ? clampLongitude(west, east)
+    : [-180, 180] as const
+  const southClamped = Math.max(-MERCATOR_LATITUDE_LIMIT, Math.min(MERCATOR_LATITUDE_LIMIT, south))
+  const northClamped = Math.max(-MERCATOR_LATITUDE_LIMIT, Math.min(MERCATOR_LATITUDE_LIMIT, north))
+  if (!(longitudes[0] < longitudes[1] && southClamped < northClamped)) return undefined
+  return [longitudes[0], southClamped, longitudes[1], northClamped]
+}
+
+function clampLongitude (west: number, east: number): readonly [number, number] {
+  const clampedWest = Math.max(-180, west)
+  const clampedEast = Math.min(180, east)
+  return clampedWest < clampedEast ? [clampedWest, clampedEast] : [-180, 180]
+}
+
+/**
+ * Geographic fence for a Web Mercator view, without Esri's ±180 wrap.
+ * A view at least as wide as the world is the world.
+ */
+export function navigationExtentFromWebMercator (
+  xmin: number,
+  ymin: number,
+  xmax: number,
+  ymax: number
+): [number, number, number, number] | undefined {
+  if (![xmin, ymin, xmax, ymax].every((value) => Number.isFinite(value))) return undefined
+  if (!(xmin < xmax) || !(ymin < ymax)) return undefined
+  const spansWorld = xmax - xmin >= WEB_MERCATOR_HALF_WORLD * 2
+  const southwest = webMercatorToLonLat(xmin, ymin)
+  const northeast = webMercatorToLonLat(xmax, ymax)
+  return usableNavigationExtent(
+    spansWorld ? -180 : southwest.longitude,
+    southwest.latitude,
+    spansWorld ? 180 : northeast.longitude,
+    northeast.latitude
+  )
+}

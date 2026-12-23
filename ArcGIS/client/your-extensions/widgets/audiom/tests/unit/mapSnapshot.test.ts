@@ -1,4 +1,4 @@
-import { hitRecord, snapshotFeaturesFromMapView, snapshotFromMapView, snapshotRecords, type MapSnapshot } from '../../src/runtime/mapSnapshot'
+import { hitRecord, needsSpeechCoverage, neighborhoodAround, snapshotFeaturesFromMapView, snapshotFromMapView, snapshotRecords, stepTarget, type MapSnapshot } from '../../src/runtime/mapSnapshot'
 import { setMapModuleLoader } from '../../src/runtime/esriMapSurface'
 import { webMercatorToLonLat } from '../../src/runtime/spatialReference'
 import * as fs from 'fs'
@@ -1288,6 +1288,55 @@ describe('map snapshot', () => {
     }
   })
 
+  it('pages Hawaii tracts whole even though the state is wider than a county', async () => {
+    const where = "State = 'Hawaii'"
+    let geometry: unknown = 'unset'
+    const tracts = {
+      id: 'tracts',
+      title: 'Tract',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'NAME',
+      fields: [{ name: 'OBJECTID' }, { name: 'NAME' }, { name: 'B03002_001E' }],
+      definitionExpression: where,
+      fullExtent: {
+        xmin: -19851966,
+        ymin: 2144424,
+        xmax: -17232996,
+        ymax: 3299775,
+        spatialReference: { wkid: 102100 }
+      },
+      createQuery () {
+        return { where: this.definitionExpression || undefined }
+      },
+      queryFeatureCount () {
+        return Promise.resolve(436)
+      },
+      queryFeatures (query: { geometry?: unknown, outStatistics?: unknown }) {
+        if (query.outStatistics) return Promise.resolve({ features: [] })
+        geometry = query.geometry
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 1, NAME: 'Census Tract 201', B03002_001E: 1200 },
+            geometry: { rings: [[[-159.47, 22.12], [-159.46, 22.12], [-159.46, 22.13], [-159.47, 22.12]]] }
+          }]
+        })
+      }
+    }
+    const snapshot = await snapshotFeaturesFromMapView({
+      view: { extent: { xmin: -160, ymin: 21.5, xmax: -159, ymax: 22.5 } },
+      map: { allLayers: { forEach (fn) { fn(tracts) } } }
+    }, 'map-1', [
+      { id: 'tracts', title: 'Tract', enabled: true, mapType: 'heatmap' }
+    ], undefined, { longitude: -159.55, latitude: 22.07 })
+    expect(geometry).toBeNull()
+    expect(snapshot.coverage).toBe('layer')
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['Census Tract 201'])
+    expect(snapshot.sources.find((source) => source.id === 'tracts')?.recordCount).toBe(436)
+  })
+
   it('keeps a census State filter instead of reloading national tract tiles', async () => {
     const where = "State = 'Hawaii'"
     const counted: string[] = []
@@ -1430,9 +1479,10 @@ describe('map snapshot', () => {
     ])
   })
 
-  it('pages every plot in the view when the heatmap is larger than one city', async () => {
+  it('pages a neighborhood, not the camera, when the heatmap is larger than one city', async () => {
     const extent = { xmin: -77.48, ymin: 38.74, xmax: -77.42, ymax: 38.8 }
     const starts: Array<number | undefined> = []
+    let geometry: { xmin?: number, xmax?: number, ymin?: number, ymax?: number } | undefined
     const ring = [[[-77.45, 38.77], [-77.44, 38.77], [-77.44, 38.78], [-77.45, 38.77]]]
     const parcels = {
       id: 'parcels',
@@ -1445,9 +1495,9 @@ describe('map snapshot', () => {
       fields: [{ name: 'OBJECTID' }, { name: 'owners_name_1' }],
       createQuery () { return {} },
       queryFeatureCount () { return Promise.resolve(100000) },
-      queryFeatures (query: { start?: number, geometry?: unknown, outStatistics?: unknown }) {
+      queryFeatures (query: { start?: number, geometry?: { xmin?: number, xmax?: number, ymin?: number, ymax?: number }, outStatistics?: unknown }) {
         if (query.outStatistics) return Promise.resolve({ features: [] })
-        expect(query.geometry).toBe(extent)
+        geometry = query.geometry
         starts.push(query.start)
         if (!query.start) {
           return Promise.resolve({
@@ -1473,11 +1523,259 @@ describe('map snapshot', () => {
       { id: 'parcels', title: 'Parcels', enabled: true, mapType: 'heatmap' }
     ])
 
+    expect(geometry).not.toBe(extent)
+    expect(geometry?.xmin).toBeLessThan(-77.45)
+    expect(geometry?.xmax).toBeGreaterThan(-77.45)
+    expect((geometry?.xmax || 0) - (geometry?.xmin || 0)).toBeLessThan(0.2)
+    expect(snapshot.coverage).not.toBe('layer')
     expect(starts).toEqual([0, 1])
     expect(records(snapshot).map((record) => record.attributes.name)).toEqual([
       'FIRST OWNER',
       'ON SCREEN'
     ])
+  })
+
+  it('loads a national weather extract around the indicator, not the service or the camera', async () => {
+    const camera = { xmin: -125, ymin: 24, xmax: -66, ymax: 49 }
+    let pageGeometry: { xmin?: number, xmax?: number, spatialReference?: { wkid?: number } } | null = null
+    const where = "SGC = 'PFZ'"
+    const zones = {
+      id: 'zones',
+      title: 'Public Forecast Zones',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'NAME',
+      definitionExpression: where,
+      fields: [{ name: 'OBJECTID' }, { name: 'NAME' }],
+      fullExtent: {
+        xmin: -14000000,
+        ymin: 2700000,
+        xmax: -7400000,
+        ymax: 6500000,
+        spatialReference: { wkid: 102100 }
+      },
+      createQuery () { return { where: this.definitionExpression || undefined } },
+      queryFeatureCount () { return Promise.resolve(4157) },
+      queryFeatures (query: { where?: string, geometry?: { type?: string, xmin?: number, xmax?: number, spatialReference?: { wkid?: number } }, outStatistics?: unknown }) {
+        expect(query.where).toBe(where)
+        expect(this.definitionExpression).toBe(where)
+        if (query.outStatistics) return Promise.resolve({ features: [] })
+        if (query.geometry?.type === 'point') {
+          return Promise.resolve({ features: [] })
+        }
+        pageGeometry = query.geometry || null
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 9, NAME: 'SDZ001' },
+            geometry: { rings: [[[-102.4, 45.1], [-102.2, 45.1], [-102.2, 45.2], [-102.4, 45.1]]] }
+          }]
+        })
+      }
+    }
+    const snapshot = await snapshotFeaturesFromMapView({
+      view: { extent: camera },
+      map: { allLayers: { forEach (fn) { fn(zones) } } }
+    }, 'map-1', undefined, undefined, { longitude: -102.3, latitude: 45.13 }, undefined, 8046.72)
+
+    expect(pageGeometry).not.toBeNull()
+    expect(pageGeometry).not.toBe(camera)
+    expect(pageGeometry?.spatialReference?.wkid).toBe(4326)
+    expect(pageGeometry?.xmin).toBeLessThan(-102.3)
+    expect(pageGeometry?.xmax).toBeGreaterThan(-102.3)
+    expect((pageGeometry?.xmax || 0) - (pageGeometry?.xmin || 0)).toBeLessThan(3)
+    expect(snapshot.coverage).not.toBe('layer')
+    expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['SDZ001'])
+    expect(snapshot.sources.find((source) => source.id === 'zones')?.recordCount).toBe(4157)
+  })
+
+  it('keeps a state outline as the neighborhood piece under the indicator', async () => {
+    const states = {
+      id: 'states',
+      title: 'US States and Territories',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'NAME',
+      fields: [{ name: 'OBJECTID' }, { name: 'NAME' }],
+      fullExtent: {
+        xmin: -14000000,
+        ymin: 2700000,
+        xmax: -7400000,
+        ymax: 6500000,
+        spatialReference: { wkid: 102100 }
+      },
+      createQuery () { return {} },
+      queryFeatureCount () { return Promise.resolve(59) },
+      queryFeatures (query: { geometry?: { type?: string }, outStatistics?: unknown }) {
+        if (query.outStatistics) return Promise.resolve({ features: [] })
+        const continent = [[-130, 24], [-66, 24], [-66, 50], [-130, 50], [-130, 24]]
+        if (query.geometry?.type === 'point') {
+          return Promise.resolve({
+            features: [{
+              attributes: { OBJECTID: 46, NAME: 'South Dakota' },
+              geometry: { rings: [continent] }
+            }]
+          })
+        }
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 46, NAME: 'South Dakota' },
+            geometry: { rings: [continent] }
+          }]
+        })
+      }
+    }
+    const snapshot = await snapshotFeaturesFromMapView({
+      view: { extent: { xmin: -125, ymin: 24, xmax: -66, ymax: 49 } },
+      map: { allLayers: { forEach (fn) { fn(states) } } }
+    }, 'map-1', undefined, undefined, { longitude: -102.3, latitude: 45.13 }, undefined, 8046.72)
+
+    const [record] = records(snapshot)
+    const ring = (record.geometry?.coordinates as number[][][])[0]
+    const longs = ring.map((point) => point[0])
+    const lats = ring.map((point) => point[1])
+    expect(record.attributes.name).toBe('South Dakota')
+    expect(Math.max(...longs) - Math.min(...longs)).toBeLessThan(3)
+    expect(Math.min(...longs)).toBeLessThan(-102.3)
+    expect(Math.max(...longs)).toBeGreaterThan(-102.3)
+    expect(Math.min(...lats)).toBeLessThan(45.13)
+    expect(Math.max(...lats)).toBeGreaterThan(45.13)
+  })
+
+  it('names a state from its display field, not the layer title or a layer id', () => {
+    const states = {
+      id: '1a29a0439eb-layer-3',
+      title: 'US States and Territories',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'Name',
+      popupTemplate: { title: 'US States and Territories: {Missing}' },
+      features: [{
+        attributes: { OBJECTID: 46, Name: 'South Dakota', Uid: '1a29a0439eb-layer-3-46' },
+        geometry: { rings: [[[-104, 43], [-98, 43], [-98, 46], [-104, 46], [-104, 43]]] }
+      }]
+    }
+    const events = {
+      id: '1a29a0403e7-layer-2',
+      title: 'Events Ordered by Size and Severity',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'Event',
+      features: [{
+        attributes: { OBJECTID: 53, Event: 'Wind Advisory' },
+        geometry: { rings: [[[-102.5, 45], [-102.1, 45], [-102.1, 45.3], [-102.5, 45.3], [-102.5, 45]]] }
+      }]
+    }
+    const snapshot = snapshotFromMapView({
+      map: { allLayers: { forEach (fn) { fn(states); fn(events) } } }
+    }, 'map-1')
+    expect(records(snapshot).map((record) => record.attributes.name).sort()).toEqual([
+      'South Dakota',
+      'Wind Advisory'
+    ])
+  })
+
+  it('counts the service, including its time extent, not the neighborhood page', async () => {
+    const timeExtent = { start: new Date('2026-01-01T00:00:00Z'), end: null }
+    let counted: { geometry?: unknown, timeExtent?: unknown } | undefined
+    const events = {
+      id: 'events',
+      title: 'Events Ordered by Size and Severity',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'Event',
+      timeExtent,
+      fullExtent: {
+        xmin: -14000000,
+        ymin: 2700000,
+        xmax: -7400000,
+        ymax: 6500000,
+        spatialReference: { wkid: 102100 }
+      },
+      createQuery () { return { where: '1=1' } },
+      queryFeatureCount (query: { geometry?: unknown, timeExtent?: unknown }) {
+        counted = query
+        return Promise.resolve(76)
+      },
+      queryFeatures () {
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 1, Event: 'Flood Warning' },
+            geometry: { rings: [[[-102.4, 45.1], [-102.2, 45.1], [-102.2, 45.2], [-102.4, 45.1]]] }
+          }]
+        })
+      }
+    }
+    const snapshot = await snapshotFeaturesFromMapView({
+      view: { extent: { xmin: -125, ymin: 24, xmax: -66, ymax: 49 } },
+      map: { allLayers: { forEach (fn) { fn(events) } } }
+    }, 'map-1', undefined, undefined, { longitude: -102.3, latitude: 45.13 }, undefined, 8046.72)
+
+    expect(records(snapshot)).toHaveLength(1)
+    expect(snapshot.sources.find((source) => source.id === 'events')?.recordCount).toBe(76)
+    expect(counted?.geometry).toBeNull()
+    expect(counted?.timeExtent).toBe(timeExtent)
+  })
+
+  it('still pages a city whole when its extent is local, including a state-plane extent', async () => {
+    let geometry: unknown = 'unset'
+    const parcels = {
+      id: 'impervious',
+      title: 'percentImpervious_allMP_compare_naip',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      displayField: 'owners_name_1',
+      fields: [{ name: 'OBJECTID' }, { name: 'owners_name_1' }],
+      fullExtent: {
+        xmin: 280000,
+        ymin: 4290000,
+        xmax: 290000,
+        ymax: 4300000,
+        spatialReference: { wkid: 26918 }
+      },
+      createQuery () { return {} },
+      queryFeatureCount () { return Promise.resolve(5031) },
+      queryFeatures (query: { geometry?: unknown, outStatistics?: unknown }) {
+        if (query.outStatistics) return Promise.resolve({ features: [] })
+        geometry = query.geometry
+        return Promise.resolve({
+          features: [{
+            attributes: { OBJECTID: 1, owners_name_1: 'CITY OF MANASSAS PARK' },
+            geometry: { rings: [[[-77.45, 38.77], [-77.44, 38.77], [-77.44, 38.78], [-77.45, 38.77]]] }
+          }]
+        })
+      }
+    }
+    const snapshot = await snapshotFeaturesFromMapView({
+      view: { extent: { xmin: -77.48, ymin: 38.74, xmax: -77.42, ymax: 38.8 } },
+      map: { allLayers: { forEach (fn) { fn(parcels) } } }
+    }, 'map-1')
+
+    expect(geometry).toBeNull()
+    expect(snapshot.coverage).toBe('layer')
+    expect(records(snapshot)[0]?.attributes.name).toBe('CITY OF MANASSAS PARK')
+  })
+
+  it('does not query before a step that is already inside the loaded neighborhood', () => {
+    const coverage = neighborhoodAround({ longitude: -102.3, latitude: 45.13 }, 8046.72)
+    const here = { longitude: -102.3, latitude: 45.13, heading: 0 }
+    const next = stepTarget(here, 'up', 8046.72)
+    expect(needsSpeechCoverage(coverage, next)).toBe(false)
+    expect(needsSpeechCoverage('layer', next)).toBe(false)
+    const far = stepTarget(here, 'up', 8046.72 * 20)
+    expect(needsSpeechCoverage(coverage, far)).toBe(true)
+    expect(stepTarget(here, 'up', 111320)?.latitude).toBeCloseTo(46.13, 1)
   })
 
   it('keeps the Hawaii filter when the source omits Map Type and defaults to indoor', async () => {

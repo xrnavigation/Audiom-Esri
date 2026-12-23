@@ -1,7 +1,8 @@
 import type { HostRecord, SourceSnapshot } from '@xrnavigation/audiom-runtime/contract'
 import { MapType } from '@xrnavigation/audiom-embedder/dist/AudiomSource'
 import { isDataSourceLayerType, isRasterLayerType } from '../utils/mapEnums'
-import { DISPLAY_NAME_FIELDS } from './featureFields'
+import { ALL_FEATURES_WHERE, ALL_FIELDS, CATEGORY_FIELDS, DEFAULT_OBJECT_ID_FIELD, DISPLAY_NAME_FIELDS, MAX_CATEGORY_LENGTH, objectIdFieldOf, placeName, plainAttributes, queryFields } from './featureFields'
+import { AUDIOM_AVATAR_LAYER_ID } from './chrome'
 import { graphicName, loadMapModules } from './esriMapSurface'
 import { applyConfiguredRules, rulesUrlForLayer } from './rulesStyle'
 import { isWebMercatorWkid, webMercatorToLonLat, Wkid } from './spatialReference'
@@ -39,11 +40,31 @@ export type EvaluateRecords = (
  * copies the paint uses, and the configured sources whose eye is off.
  * Send `{ sources }` alone; the contract rejects any other key.
  */
+/** West, south, east, north in longitude and latitude. */
+export interface GeographicExtent {
+  west: number
+  south: number
+  east: number
+  north: number
+}
+
+/**
+ * What a step can already name. `layer` means the sources were loaded whole,
+ * so a step does not query again. An extent is the neighborhood last queried
+ * around the avatar; a step outside it has to refresh before it is spoken.
+ */
+export type SpeechCoverage = GeographicExtent | 'layer'
+
 export interface MapSnapshot extends SourceSnapshot {
   sources: CatalogSource[]
   /** Configured sources with the eye off: in the legend, not navigable. */
   unavailable: string[]
   queriedLayers?: SnapshotLayer[]
+  /**
+   * Not sent to the runtime. The widget uses it to decide whether the next
+   * step already has its feature.
+   */
+  coverage?: SpeechCoverage
 }
 
 /** Every record in the snapshot, across its sources. */
@@ -53,6 +74,10 @@ export function snapshotRecords (snapshot: SourceSnapshot): HostRecord[] {
 
 /** Same fallback as Audiom-Front-End esriLayerSync. A mismatch misses the eye toggle. */
 export const FALLBACK_LAYER_SOURCE_ID = 'layer'
+
+export function layerSourceId (layer?: { id?: string, title?: string } | null): string {
+  return layer?.id || layer?.title || FALLBACK_LAYER_SOURCE_ID
+}
 
 export interface SnapshotFeature {
   attributes?: Record<string, unknown>
@@ -93,6 +118,8 @@ export interface SnapshotLayer {
     outSpatialReference?: { wkid: number }
     geometry?: unknown
     spatialRelationship?: string
+    /** Map time filter. Copied from the layer so the count matches the embed. */
+    timeExtent?: { start?: Date | null, end?: Date | null } | null
     num?: number
     start?: number
     resultOffset?: number
@@ -124,6 +151,8 @@ export interface SnapshotLayer {
   url?: string
   /** The map's own feature filter. A floor picker is rewritten, not hardcoded. */
   definitionExpression?: string | null
+  /** Map time filter. The embed counts only features inside it. */
+  timeExtent?: { start?: Date | null, end?: Date | null } | null
   /** Esri floor-aware layers name the floor field here. */
   floorInfo?: { field?: string } | null
   /** Floor catalog. The rules file excludes Level; this layer has no use type. */
@@ -134,6 +163,22 @@ export interface SnapshotLayer {
   features?: SnapshotFeature[]
   /** Esri spatial reference. Prototype getter; read it, do not spread the layer. */
   spatialReference?: { wkid?: number, latestWkid?: number, wkt?: string }
+  /** Service extent. A national extract is wide even when the feature count is a city's. */
+  fullExtent?: SnapshotRawExtent
+  /** Filtered extent. A State = 'Hawaii' clause is not the national service extent. */
+  queryExtent?: (query: unknown) => Promise<{ extent?: SnapshotRawExtent } | SnapshotRawExtent>
+  /** How this copy was queried. Not a contract field. */
+  queryMode?: 'whole' | 'neighborhood' | 'view' | 'page'
+  /** Envelope used when queryMode is neighborhood. */
+  speechCoverage?: GeographicExtent
+}
+
+export interface SnapshotRawExtent {
+  xmin?: number
+  ymin?: number
+  xmax?: number
+  ymax?: number
+  spatialReference?: { wkid?: number, latestWkid?: number, isWGS84?: boolean, isWebMercator?: boolean }
 }
 
 /** An Esri layer collection. Iterate it; it is not an array. */
@@ -169,12 +214,109 @@ const FEATURE_LIMIT = 200
 /** Indoor units are the rooms. The first service page is one floor, and every other room says Empty Space. */
 const INDOOR_PAGE = 1000
 const INDOOR_FEATURE_CAP = 5000
-/** A city heatmap this size is the map, not a national extract. Page it
- * whole. Manassas Park is 5031 parcels. A 2000 cap kept the first service
- * page, and every step off that page said Empty Space while the tooltip
- * still named the painted plot. A national tract layer stays on the view. */
+/** A local layer at or under this count is the map the user is on. Page it
+ * whole. Manassas Park is 5031 parcels. A wide extract is not local just
+ * because it is under this count: US forecast zones are 4157 polygons, and
+ * one state outline is already about 2 MB. Those load around the avatar. */
 const HEATMAP_FEATURE_CAP = 8000
+/** Wider than a large county. Not downloaded whole, and not filtered by the camera. */
+const WIDE_SPAN_DEGREES = 2
+/**
+ * A filtered extract this small is the map the user is on, even when the
+ * state is wider than a county. Hawaii's 436 tracts are this. The US weather
+ * zones are 4157 and stay a neighborhood. An unfiltered national count does
+ * not use this cap.
+ */
+const LOCAL_FILTERED_CAP = 2000
+/** Steps kept around the avatar so the next step is already named. */
+const NEIGHBORHOOD_STEPS = 8
+/** Mean Earth radius. Used only to place one grid step. */
+const EARTH_RADIUS_METERS = 6371000
+const METERS_PER_DEGREE = 111320
+/** Pages of polygons under the indicator. A county can sit under many warnings. */
+const INDICATOR_PAGE = 50
+const INDICATOR_PAGE_CAP = 500
+/** Object ids asked for when a page omitted the spoken column. */
+const NAME_LOOKUP_CAP = 200
+/** Floor so a 1 m step still contains the polygon underfoot. */
+const NEIGHBORHOOD_MIN_METERS = 2000
+/** Safety stop for one neighborhood. Not a reason to download the layer. */
+const NEIGHBORHOOD_FEATURE_CAP = 400
 const LAYER_LOAD_TIMEOUT = 'Audiom layer load timed out'
+
+const STEP_OFFSET: Record<string, number> = {
+  up: 0,
+  down: 180,
+  left: 270,
+  right: 90
+}
+
+/** Several steps around a point, at least a couple of kilometres. */
+export function neighborhoodAround (
+  center: { longitude: number, latitude: number },
+  stepMeters?: number
+): GeographicExtent {
+  const meters = Math.max(
+    NEIGHBORHOOD_MIN_METERS,
+    (stepMeters && stepMeters > 0 ? stepMeters : 1) * NEIGHBORHOOD_STEPS
+  )
+  const latDelta = meters / METERS_PER_DEGREE
+  const cos = Math.cos(center.latitude * Math.PI / 180)
+  const lonDelta = meters / (METERS_PER_DEGREE * Math.max(0.2, Math.abs(cos)))
+  return {
+    west: center.longitude - lonDelta,
+    south: center.latitude - latDelta,
+    east: center.longitude + lonDelta,
+    north: center.latitude + latDelta
+  }
+}
+
+export function extentContains (
+  extent: GeographicExtent,
+  point: { longitude: number, latitude: number }
+): boolean {
+  return point.longitude >= extent.west && point.longitude <= extent.east &&
+    point.latitude >= extent.south && point.latitude <= extent.north
+}
+
+/** True when the step would be spoken before its feature is in the snapshot. */
+export function needsSpeechCoverage (
+  coverage: SpeechCoverage | undefined,
+  point: { longitude: number, latitude: number } | null
+): boolean {
+  if (!point || !coverage || coverage === 'layer') return false
+  return !extentContains(coverage, point)
+}
+
+/**
+ * Where one grid step lands. Heading is degrees clockwise from north, the
+ * same frame the runtime steps in. Left and right are strafes, not turns.
+ */
+export function stepTarget (
+  origin: { longitude: number, latitude: number, heading?: number } | null,
+  direction: string,
+  stepMeters?: number
+): { longitude: number, latitude: number } | null {
+  if (!origin || !Number.isFinite(origin.longitude) || !Number.isFinite(origin.latitude)) return null
+  const offset = STEP_OFFSET[direction]
+  if (offset == null) return null
+  const meters = stepMeters && stepMeters > 0 ? stepMeters : 1
+  const bearing = ((origin.heading ?? 0) + offset) * Math.PI / 180
+  const lat1 = origin.latitude * Math.PI / 180
+  const lon1 = origin.longitude * Math.PI / 180
+  const angular = meters / EARTH_RADIUS_METERS
+  const lat2 = Math.asin(
+    Math.sin(lat1) * Math.cos(angular) + Math.cos(lat1) * Math.sin(angular) * Math.cos(bearing)
+  )
+  const lon2 = lon1 + Math.atan2(
+    Math.sin(bearing) * Math.sin(angular) * Math.cos(lat1),
+    Math.cos(angular) - Math.sin(lat1) * Math.sin(lat2)
+  )
+  return {
+    longitude: lon2 * 180 / Math.PI,
+    latitude: lat2 * 180 / Math.PI
+  }
+}
 
 function withTimeout<T> (pending: Promise<T>, ms: number): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -216,7 +358,7 @@ export function snapshotFromMapView (
     // Data Sources lists Source Configurations. The indoor service folder
     // ("ArcGIS Indoors Sample Data WFL1") is on the map and is not one.
     if (configured.length && !hint) return
-    const sourceId = layer.id || layer.title || FALLBACK_LAYER_SOURCE_ID
+    const sourceId = layerSourceId(layer)
     const supported = hint
       ? hint.enabled !== false
       : !isRasterLayer(layer) && (
@@ -280,7 +422,7 @@ export function hitRecord (
   feature: SnapshotFeature,
   mapTypes?: readonly SnapshotMapTypeHint[]
 ): HostRecord {
-  const sourceId = layer.id || layer.title || FALLBACK_LAYER_SOURCE_ID
+  const sourceId = layerSourceId(layer)
   const hasRules = Boolean(rulesUrlForLayer(layer, mapTypes))
   return { ...recordFields(dataSourceId, sourceId, layer, feature, hasRules), geometry: null }
 }
@@ -417,7 +559,9 @@ export async function snapshotFeaturesFromMapView (
   viewExtent?: unknown,
   indicator?: { longitude: number, latitude: number },
   /** Rule outputs for the paint copies. Absent: the copies stay unstamped. */
-  evaluate?: EvaluateRecords
+  evaluate?: EvaluateRecords,
+  /** Meters per step. A wide layer's neighborhood is several of these. */
+  stepMeters?: number
 ): Promise<MapSnapshot> {
   const map = jimuMapView?.view?.map?.allLayers ? jimuMapView?.view?.map : jimuMapView?.map
   const layers = map?.allLayers
@@ -469,7 +613,8 @@ export async function snapshotFeaturesFromMapView (
       viewExtent ?? jimuMapView?.view?.extent,
       indicator,
       floorFields,
-      mapTypes
+      mapTypes,
+      stepMeters
     ))
   }
   await Promise.all(pending)
@@ -489,6 +634,7 @@ export async function snapshotFeaturesFromMapView (
       evaluate(rulesUrl, contractMapType(mapTypeForLayer(layer as SnapshotLayer, mapTypes)), attributes)
     )
   }
+  snapshot.coverage = coverageOf(loaded)
   snapshot.queriedLayers = loaded
   return snapshot
 }
@@ -588,7 +734,7 @@ function isGroupLayer (layer: SnapshotLayer): boolean {
 
 /** The avatar marker, basemap tiles, rasters, and service folders are not data sources. */
 function isInternalLayer (layer: SnapshotLayer): boolean {
-  if (layer.id === 'audiom-avatar' || layer.listMode === 'hide') return true
+  if (layer.id === AUDIOM_AVATAR_LAYER_ID || layer.listMode === 'hide') return true
   if (layer.isBasemap) return true
   if (isGroupLayer(layer)) return true
   return isRasterLayer(layer)
@@ -602,6 +748,105 @@ function isRasterLayer (layer: SnapshotLayer): boolean {
   return isRasterLayerType(layer.type || '')
 }
 
+function isWideExtent (extent: GeographicExtent): boolean {
+  return Math.abs(extent.east - extent.west) > WIDE_SPAN_DEGREES ||
+    Math.abs(extent.north - extent.south) > WIDE_SPAN_DEGREES
+}
+
+function asRawExtent (value: unknown): SnapshotRawExtent | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const extent = value as SnapshotRawExtent
+  if (extent.xmin == null || extent.ymin == null || extent.xmax == null || extent.ymax == null) return undefined
+  return extent
+}
+
+function geographicExtent (raw: SnapshotRawExtent | undefined): GeographicExtent | undefined {
+  if (!raw || raw.xmin == null || raw.ymin == null || raw.xmax == null || raw.ymax == null) return undefined
+  const wkid = raw.spatialReference?.latestWkid || raw.spatialReference?.wkid
+  const mercator = raw.spatialReference?.isWebMercator || isWebMercatorWkid(wkid)
+  const geographic = raw.spatialReference?.isWGS84 || wkid === Wkid.Wgs84 || wkid === Wkid.Crs84
+  if (mercator) {
+    const southwest = webMercatorToLonLat(raw.xmin, raw.ymin)
+    const northeast = webMercatorToLonLat(raw.xmax, raw.ymax)
+    return {
+      west: southwest.longitude,
+      south: southwest.latitude,
+      east: northeast.longitude,
+      north: northeast.latitude
+    }
+  }
+  // A view extent often arrives without a wkid. Degrees stay degrees.
+  // State-plane metres (Manassas is 26918) are left unknown so the count
+  // still decides, instead of treating feet as a national span.
+  if (geographic || (wkid == null && Math.abs(raw.xmin) <= 180 && Math.abs(raw.xmax) <= 180 &&
+    Math.abs(raw.ymin) <= 90 && Math.abs(raw.ymax) <= 90)) {
+    return { west: raw.xmin, south: raw.ymin, east: raw.xmax, north: raw.ymax }
+  }
+  return undefined
+}
+
+function extentFromQuery (
+  result: { extent?: SnapshotRawExtent, xmin?: number, ymin?: number, xmax?: number, ymax?: number } | undefined
+): SnapshotRawExtent | undefined {
+  if (!result) return undefined
+  if (result.xmin != null || result.ymin != null || result.xmax != null || result.ymax != null) return result
+  return result.extent
+}
+
+async function layerGeographicExtent (layer: SnapshotLayer): Promise<GeographicExtent | undefined> {
+  if (layer.definitionExpression && typeof layer.queryExtent === 'function' && typeof layer.createQuery === 'function') {
+    try {
+      const query = layer.createQuery()
+      query.returnGeometry = false
+      const geographic = geographicExtent(extentFromQuery(await layer.queryExtent(query)))
+      if (geographic) return geographic
+    } catch {
+      // The service extent is the fallback. A failed extent query must not
+      // become a national download.
+    }
+  }
+  return geographicExtent(layer.fullExtent)
+}
+
+function centerOf (extent: GeographicExtent | undefined): { longitude: number, latitude: number } | undefined {
+  if (!extent) return undefined
+  return {
+    longitude: (extent.west + extent.east) / 2,
+    latitude: (extent.south + extent.north) / 2
+  }
+}
+
+function speechNeighborhood (
+  indicator: { longitude: number, latitude: number } | undefined,
+  stepMeters: number | undefined,
+  viewExtent: unknown
+): { geometry: SnapshotRawExtent & { type: string }, extent: GeographicExtent } | undefined {
+  const center = indicator && Number.isFinite(indicator.longitude) && Number.isFinite(indicator.latitude)
+    ? indicator
+    : centerOf(geographicExtent(asRawExtent(viewExtent)))
+  if (!center) return undefined
+  const extent = neighborhoodAround(center, stepMeters)
+  return {
+    extent,
+    geometry: {
+      type: 'extent',
+      xmin: extent.west,
+      ymin: extent.south,
+      xmax: extent.east,
+      ymax: extent.north,
+      spatialReference: { wkid: Wkid.Wgs84 }
+    }
+  }
+}
+
+function coverageOf (layers: readonly SnapshotLayer[]): SpeechCoverage | undefined {
+  const neighborhood = layers.find((layer) => layer.queryMode === 'neighborhood' && layer.speechCoverage)
+  if (neighborhood?.speechCoverage) return neighborhood.speechCoverage
+  if (layers.some((layer) => layer.queryMode === 'view' || layer.queryMode === 'page')) return undefined
+  if (layers.some((layer) => layer.queryMode === 'whole')) return 'layer'
+  return undefined
+}
+
 /** Wait for the layer, then query. A layer that is still loading has no features yet. */
 async function queryLayerFeatures (
   layer: SnapshotLayer,
@@ -609,7 +854,8 @@ async function queryLayerFeatures (
   viewExtent?: unknown,
   indicator?: { longitude: number, latitude: number },
   floorFields: readonly string[] = [],
-  mapTypes?: readonly SnapshotMapTypeHint[]
+  mapTypes?: readonly SnapshotMapTypeHint[],
+  stepMeters?: number
 ): Promise<void> {
   try {
     if (typeof layer.when === 'function') await withTimeout(layer.when(), 8000)
@@ -660,66 +906,136 @@ async function queryLayerFeatures (
     if (indoor && layer.definitionExpression) {
       try { layer.definitionExpression = null } catch { /* where = 1=1 still replaces a copied clause */ }
     }
-    const query = layer.createQuery()
-    query.returnGeometry = true
-    query.outFields = ['*']
-    query.where = indoor ? '1=1' : (query.where || '1=1')
-    if (!viewExtent) query.geometry = null
-    // Audiom stores longitude and latitude. A web map in Web Mercator
-    // otherwise returns meters, which the ENU projection rejects.
-    // The first 200 features in the service are not the tracts under the
-    // indicator. Intersect the current view so the page is the map on screen.
-    if (viewExtent) {
-      query.geometry = viewExtent
-      query.spatialRelationship = 'intersects'
-    }
-    query.outSpatialReference = { wkid: Wkid.Wgs84 }
     // The legend number is the service total, not how many rings survived
     // projection. A floor-filtered queryFeatures can return none while the
-    // count is 239.
+    // count is 239. The count does not clear a geographic filter, so it does
+    // not reload national tiles.
     copy.serviceFeatureCount = await countServiceFeatures(layer)
-    // A city heatmap is paged whole. Stopping at the service's first page
-    // leaves every other painted plot as Empty Space. A national count stays
-    // on the view, and that view is paged too: the first 200 rows are not
-    // the plots under the indicator.
     const filteredCount = copy.serviceFeatureCount || 0
-    const pageHeatmap = !indoor && filteredCount > 0 && filteredCount <= HEATMAP_FEATURE_CAP
-    if (pageHeatmap) {
+    const geographic = await layerGeographicExtent(layer)
+    const wide = geographic != null && isWideExtent(geographic)
+    // A floor under the cap is the building. A city under the cap is the
+    // map. A wide extract is neither, even when its count would fit a city:
+    // the US weather zones are 4157 polygons, and the camera at zoom 2 is
+    // the continent. Camera extent never chooses those features.
+    // A filtered count at or under LOCAL_FILTERED_CAP is still the whole
+    // map. Hawaii spans more than two degrees, and treating that as a wide
+    // extract published the service total with no tract records.
+    const pageWhole = indoor
+      ? filteredCount <= INDOOR_FEATURE_CAP
+      : filteredCount > 0 && filteredCount <= (wide ? LOCAL_FILTERED_CAP : HEATMAP_FEATURE_CAP)
+    const neighborhood = !pageWhole && (wide || filteredCount > (indoor ? INDOOR_FEATURE_CAP : HEATMAP_FEATURE_CAP))
+      ? speechNeighborhood(indicator, stepMeters, viewExtent)
+      : undefined
+    const query = layer.createQuery()
+    query.returnGeometry = true
+    // Every published column, never a guessed one. Event on a Name layer
+    // rejects the query, and the step then has nothing to say.
+    query.outFields = queryFields(layer, 'all')
+    query.where = indoor ? ALL_FEATURES_WHERE : (query.where || ALL_FEATURES_WHERE)
+    // Audiom stores longitude and latitude. A web map in Web Mercator
+    // otherwise returns meters, which the ENU projection rejects.
+    query.outSpatialReference = { wkid: Wkid.Wgs84 }
+    if (pageWhole) {
       query.geometry = null
       query.spatialRelationship = undefined
+      copy.queryMode = 'whole'
+    } else if (neighborhood) {
+      query.geometry = neighborhood.geometry
+      query.spatialRelationship = 'intersects'
+      copy.queryMode = 'neighborhood'
+      copy.speechCoverage = neighborhood.extent
+    } else if (wide) {
+      // No place to stand yet. The camera is not a substitute: at national
+      // zoom it is the extract.
+      copy.features = []
+      copy.queryMode = 'page'
+      return
+    } else if (viewExtent) {
+      // An unmeasured layer still must not be the first service page.
+      query.geometry = viewExtent
+      query.spatialRelationship = 'intersects'
+      copy.queryMode = 'view'
+    } else {
+      query.geometry = null
+      copy.queryMode = 'page'
     }
-    const pageInView = !indoor && !pageHeatmap && Boolean(viewExtent)
+    const pageInView = copy.queryMode === 'view'
+    const pageNearby = copy.queryMode === 'neighborhood'
     const page = await queryFeaturePages(
       layer,
       query,
-      indoor || pageHeatmap || pageInView,
-      pageHeatmap || pageInView ? HEATMAP_FEATURE_CAP : undefined
+      indoor || pageWhole || pageInView || pageNearby,
+      pageNearby
+        ? NEIGHBORHOOD_FEATURE_CAP
+        : pageWhole || pageInView
+          ? (indoor ? INDOOR_FEATURE_CAP : HEATMAP_FEATURE_CAP)
+          : undefined
     )
     // The tract under the indicator must be in the snapshot or the step says Empty Space.
     const standing = await featuresAtIndicator(layer, indicator)
-    copy.features = await geographicFeatures(layer, mergeFeatures(page, standing))
+    const standingKeys = new Set(standing.map(featureKey))
+    let placed = await geographicFeatures(layer, mergeFeatures(page, standing))
+    // Projection can drop a state outline. The point query already said it is
+    // under the indicator, so the step still has to name it.
+    const placedKeys = new Set(placed.map(featureKey))
+    for (const feature of standing) {
+      if (!placedKeys.has(featureKey(feature))) placed.push(feature)
+    }
+    // A state outline is about 2 MB. Sending it whole drops the source, and
+    // the step says Empty Space on every county that has no smaller polygon.
+    // The piece inside this neighborhood still contains the avatar.
+    if (copy.speechCoverage) {
+      placed = clipFeaturesToExtent(placed, copy.speechCoverage, standingKeys, indicator)
+    }
+    await fillPlaceNames(layer, placed)
+    copy.features = placed
     await attachFieldExtents(layer, copy)
     if (!copy.features.length) {
       // eslint-disable-next-line no-console
       console.error('Audiom layer query returned no features', copy.title || copy.id, copy.type)
     }
   } catch (error) {
-    copy.features = []
+    // The page failed. The place under the indicator can still be named, or
+    // the step says Empty Space for a state that was never stored.
+    copy.features = await placesUnderIndicator(layer, indicator, copy.speechCoverage)
     if (copy.serviceFeatureCount == null) copy.serviceFeatureCount = await countServiceFeatures(layer)
     // eslint-disable-next-line no-console
     console.error('Audiom layer query failed', copy.title || copy.id, error)
   }
 }
 
+/** The named places under the indicator when the page query did not keep them. */
+async function placesUnderIndicator (
+  layer: SnapshotLayer,
+  indicator: { longitude: number, latitude: number } | undefined,
+  extent: GeographicExtent | undefined
+): Promise<SnapshotFeature[]> {
+  try {
+    const standing = await featuresAtIndicator(layer, indicator)
+    if (!standing.length) return []
+    await fillPlaceNames(layer, standing)
+    return extent
+      ? clipFeaturesToExtent(standing, extent, new Set(standing.map(featureKey)), indicator)
+      : standing
+  } catch {
+    return []
+  }
+}
+
 /** Whole-layer count. A cleared floor clause counts the building. A census
- * filter such as State = 'Hawaii' stays, or the national count stalls the tiles. */
+ * filter such as State = 'Hawaii' stays, or the national count stalls the tiles.
+ * The legend shows this number, not the neighborhood page. */
 async function countServiceFeatures (layer: SnapshotLayer): Promise<number | undefined> {
   if (typeof layer.queryFeatureCount !== 'function' || typeof layer.createQuery !== 'function') return undefined
   try {
     const query = layer.createQuery()
-    if (!query.where) query.where = '1=1'
+    if (!query.where) query.where = ALL_FEATURES_WHERE
     query.geometry = null
+    query.spatialRelationship = undefined
     query.returnGeometry = false
+    const timeExtent = layer.timeExtent
+    if (timeExtent && (timeExtent.start || timeExtent.end)) query.timeExtent = timeExtent
     const result = await layer.queryFeatureCount(query)
     const count = typeof result === 'number' ? result : result?.count
     return typeof count === 'number' && Number.isFinite(count) ? count : undefined
@@ -736,9 +1052,9 @@ async function featuresAtIndicator (
   if (!indicator || typeof layer.createQuery !== 'function' || typeof layer.queryFeatures !== 'function') return []
   try {
     const query = layer.createQuery()
-    if (!query.where) query.where = '1=1'
+    if (!query.where) query.where = ALL_FEATURES_WHERE
     query.returnGeometry = true
-    query.outFields = ['*']
+    query.outFields = nameOutFields(layer)
     query.geometry = {
       type: 'point',
       x: indicator.longitude,
@@ -747,9 +1063,20 @@ async function featuresAtIndicator (
     }
     query.spatialRelationship = 'intersects'
     query.outSpatialReference = { wkid: Wkid.Wgs84 }
-    query.num = 5
-    const result = await layer.queryFeatures(query)
-    return result?.features || []
+    // Every polygon under the indicator, not the first page of warnings.
+    // A county with no weather is still a place, and a state is under that.
+    const features: SnapshotFeature[] = []
+    let start = 0
+    for (;;) {
+      query.start = start
+      query.num = INDICATOR_PAGE
+      const result = await layer.queryFeatures(query)
+      const batch = result?.features || []
+      features.push(...batch)
+      if (!batch.length || (!result?.exceededTransferLimit && batch.length < INDICATOR_PAGE) || start > INDICATOR_PAGE_CAP) break
+      start += batch.length
+    }
+    return features
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Audiom indicator query failed', layer.title || layer.id, error)
@@ -768,6 +1095,147 @@ function featureKey (feature: SnapshotFeature): string {
   const attributes = feature.attributes || {}
   const id = attributes.OBJECTID ?? attributes.objectid ?? attributes.FID ?? attributes.fid
   return id == null ? JSON.stringify(feature.geometry || {}) : String(id)
+}
+
+type ClipPoint = [number, number]
+
+/** Keep the part of a wide outline that covers this neighborhood. */
+function clipFeaturesToExtent (
+  features: SnapshotFeature[],
+  extent: GeographicExtent,
+  standing: ReadonlySet<string>,
+  indicator?: { longitude: number, latitude: number }
+): SnapshotFeature[] {
+  const kept: SnapshotFeature[] = []
+  for (const feature of features) {
+    const rings = feature.geometry?.rings
+    const clipped = (rings || [])
+      .map((ring) => clipRing(ring.map((point) => [point[0], point[1]] as ClipPoint), extent))
+      .filter((ring) => ring.length >= 4)
+    const covers = indicator
+      ? clipped.some((ring) => pointInRing([indicator.longitude, indicator.latitude], ring))
+      : clipped.length > 0
+    if (clipped.length && (covers || !standing.has(featureKey(feature)))) {
+      kept.push({ ...feature, geometry: { ...feature.geometry, rings: clipped } })
+      continue
+    }
+    // The service said this feature is under the indicator. A ring that did
+    // not survive the clip still has to name that place.
+    if (!standing.has(featureKey(feature))) continue
+    kept.push({ ...feature, geometry: coverageRing(extent) })
+  }
+  return kept
+}
+
+function coverageRing (extent: GeographicExtent): NonNullable<SnapshotFeature['geometry']> {
+  return {
+    rings: [[
+      [extent.west, extent.south],
+      [extent.east, extent.south],
+      [extent.east, extent.north],
+      [extent.west, extent.north],
+      [extent.west, extent.south]
+    ]]
+  }
+}
+
+/** The display field, and only columns this layer publishes. */
+function nameOutFields (layer: SnapshotLayer): string[] {
+  const fields = queryFields(layer, 'names').filter((field) => field !== ALL_FIELDS)
+  return fields.length ? fields : [ALL_FIELDS]
+}
+
+/**
+ * A page can come back without the column the step speaks. Ask for that
+ * column by object id and copy it onto the feature before it is named.
+ */
+async function fillPlaceNames (layer: SnapshotLayer, features: SnapshotFeature[]): Promise<void> {
+  if (typeof layer.queryFeatures !== 'function') return
+  const oidField = objectIdFieldOf(layer)
+  const missing = features.filter((feature) => !placeName(plainAttributes(feature.attributes), layer))
+  const ids = missing
+    .map((feature) => plainAttributes(feature.attributes)[oidField])
+    .filter((id): id is string | number => id != null)
+  if (!ids.length) return
+  try {
+    const result = await layer.queryFeatures({
+      objectIds: ids.slice(0, NAME_LOOKUP_CAP),
+      outFields: nameOutFields(layer),
+      returnGeometry: false
+    })
+    const byId = new Map<string, Record<string, unknown>>()
+    for (const feature of result?.features || []) {
+      const attributes = plainAttributes(feature.attributes)
+      const id = attributes[oidField]
+      if (id != null) byId.set(String(id), attributes)
+    }
+    for (const feature of missing) {
+      const id = plainAttributes(feature.attributes)[oidField]
+      const attributes = id == null ? undefined : byId.get(String(id))
+      if (!attributes) continue
+      feature.attributes = { ...plainAttributes(feature.attributes), ...attributes }
+    }
+  } catch {
+    // The page's own columns still name the feature when this query is refused.
+  }
+}
+
+function clipRing (ring: ClipPoint[], extent: GeographicExtent): ClipPoint[] {
+  const bounds: Array<{ inside: (point: ClipPoint) => boolean, cross: (from: ClipPoint, to: ClipPoint) => ClipPoint }> = [
+    {
+      inside: (point) => point[0] >= extent.west,
+      cross: (from, to) => {
+        const t = (extent.west - from[0]) / (to[0] - from[0])
+        return [extent.west, from[1] + t * (to[1] - from[1])]
+      }
+    },
+    {
+      inside: (point) => point[0] <= extent.east,
+      cross: (from, to) => {
+        const t = (extent.east - from[0]) / (to[0] - from[0])
+        return [extent.east, from[1] + t * (to[1] - from[1])]
+      }
+    },
+    {
+      inside: (point) => point[1] >= extent.south,
+      cross: (from, to) => {
+        const t = (extent.south - from[1]) / (to[1] - from[1])
+        return [from[0] + t * (to[0] - from[0]), extent.south]
+      }
+    },
+    {
+      inside: (point) => point[1] <= extent.north,
+      cross: (from, to) => {
+        const t = (extent.north - from[1]) / (to[1] - from[1])
+        return [from[0] + t * (to[0] - from[0]), extent.north]
+      }
+    }
+  ]
+  let output = ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]
+    ? ring.slice(0, -1)
+    : ring.slice()
+  for (const edge of bounds) {
+    if (!output.length) return []
+    const input = output
+    output = []
+    let previous = input[input.length - 1]
+    for (const current of input) {
+      const currentInside = edge.inside(current)
+      const previousInside = edge.inside(previous)
+      if (currentInside) {
+        if (!previousInside) output.push(edge.cross(previous, current))
+        output.push(current)
+      } else if (previousInside) {
+        output.push(edge.cross(previous, current))
+      }
+      previous = current
+    }
+  }
+  if (output.length < 3) return []
+  const first = output[0]
+  const last = output[output.length - 1]
+  if (first[0] !== last[0] || first[1] !== last[1]) output.push([first[0], first[1]])
+  return output
 }
 
 function eachField (
@@ -1157,7 +1625,7 @@ async function attachFieldExtents (
   if (!fields.length) return
   try {
     const query = layer.createQuery()
-    if (!query.where) query.where = '1=1'
+    if (!query.where) query.where = ALL_FEATURES_WHERE
     query.returnGeometry = false
     query.outStatistics = fields.flatMap((field) => [
       { onStatisticField: field, outStatisticFieldName: `${field}__min`, statisticType: 'min' },
@@ -1185,7 +1653,7 @@ function numericFields (features: SnapshotFeature[]): string[] {
   const names = new Set<string>()
   for (const feature of features) {
     for (const [key, value] of Object.entries(feature.attributes || {})) {
-      if (key === 'OBJECTID' || key === 'objectid' || key === 'FID' || key === 'fid') continue
+      if (key === DEFAULT_OBJECT_ID_FIELD || key === 'objectid' || key === 'FID' || key === 'fid') continue
       const numeric = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN
       if (Number.isFinite(numeric)) names.add(key)
     }
@@ -1233,7 +1701,8 @@ function recordFields (
   feature: SnapshotFeature,
   hasRules: boolean
 ): Omit<HostRecord, 'geometry'> {
-  const attributes = feature.attributes || {}
+  const attributes = plainAttributes(feature.attributes)
+  feature.attributes = attributes
   const objectId = layer.objectIdField ? attributes[layer.objectIdField] : attributes.OBJECTID ?? attributes.objectid
   const recordId = objectId != null ? String(objectId) : `${layerId}-${recordsFallbackId(feature)}`
   const fieldTypes = new Map((contractFields(layer.fields) || []).map((field) => [field.name, field.type]))
@@ -1253,15 +1722,10 @@ function recordFields (
     if (category) styled.ruleType = category
   }
   if (!ruled || !styled.name) {
-    const label = graphicName({
-      attributes,
-      layer: {
-        title: layer.title,
-        displayField: layer.displayField,
-        objectIdField: layer.objectIdField,
-        popupTemplate: layer.popupTemplate
-      }
-    }) ?? featureLabel(attributes, layer)
+    // The display field is the place. A popup title that did not resolve is
+    // the layer name ("US States and Territories:") and must not replace it.
+    // A title that does resolve ({OWNER}) is still the plot when no name column exists.
+    const label = placeName(attributes, layer) ?? graphicName({ attributes, layer }) ?? featureLabel(attributes, layer)
     if (label) styled.name = label
   }
   // The floor catalog covers every room. The rules file excludes Level, and
@@ -1298,13 +1762,6 @@ function recordsFallbackId (feature: SnapshotFeature): string {
 
 const NAME_FIELDS = DISPLAY_NAME_FIELDS
 
-/** Columns a plain layer uses for the kind of place, not its spoken title. */
-const CATEGORY_FIELDS = [
-  'ruleType', 'RuleType', 'type', 'Type', 'TYPE', 'category', 'Category',
-  'CATEGORY', 'class', 'Class', 'CLASS', 'fclass', 'amenity', 'Amenity',
-  'landuse', 'Landuse', 'LANDUSE'
-]
-
 /** First human-readable attribute. Does not invent a name from the object id. */
 function featureLabel (
   attributes: Record<string, unknown>,
@@ -1333,14 +1790,13 @@ function featureCategory (
     const value = attributes[field]
     if (typeof value !== 'string') continue
     const category = value.trim()
-    if (!category || category.length > 40 || /\s/.test(category)) continue
+    if (!category || category.length > MAX_CATEGORY_LENGTH || /\s/.test(category)) continue
     return category
   }
   return null
 }
 
 type StyleValue = string | number | boolean | null
-
 const STYLE_KEYS = [
   'fill', 'stroke', 'stroke-width', 'fill-pattern', 'fill-opacity',
   'stroke-opacity', 'stroke-dasharray'
