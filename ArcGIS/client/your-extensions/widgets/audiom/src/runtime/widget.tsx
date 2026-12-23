@@ -25,7 +25,7 @@ import { MapType } from '@xrnavigation/audiom-embedder/dist/AudiomSource'
 import { StepSize, StepSizeUnit } from '@xrnavigation/audiom-embedder/dist/StepSize'
 import { MapControls, type MapControlLabels, type MapControlView } from './mapControls'
 import defaultMessages from './translations/default'
-import { esriLayerSourceId, esriLayersOf, guardFloorClicks, onEsriLayerChange, setEsriFloor, setEsriLayerVisible, type EsriFloorView } from './esriLayerSync'
+import { esriLayerSourceId, esriLayersOf, guardFloorClicks, layerEyeIsOff, onEsriLayerChange, setEsriFloor, setEsriLayerVisible, visibleFeatureWhere, type EsriFloorLayer, type EsriFloorView } from './esriLayerSync'
 import {
   AUDIOM_AVATAR_LAYER_ID,
   AUDIOM_COMPASS_RADIUS,
@@ -40,6 +40,7 @@ import {
   featureScreenPoint,
   dropViewPoint,
   mapPointFromScreen,
+  bindVisiblePlaces,
   namesAtPoint,
   readMountedSurface,
   roomUnderHit,
@@ -52,6 +53,13 @@ import {
   type MountedMapView
 } from './esriMapSurface'
 import { samePadding, uncoveredViewPadding } from './viewPadding'
+
+// Tooltip and speech both call namesAtPoint. The floor filter is not on the
+// layer query, so this binding is what keeps a hidden floor out of both.
+bindVisiblePlaces(
+  (view, layer) => visibleFeatureWhere(view as unknown as EsriFloorView, layer as unknown as EsriFloorLayer),
+  (layer) => layerEyeIsOff(layer)
+)
 import { isWebMercatorWkid, navigationExtentFromWebMercator, usableNavigationExtent, Wkid } from './spatialReference'
 import type { ReportedAvatar } from './reportedAvatar'
 import { ownedMapDataSourceId, publishOwnedMapView } from './publishMapView'

@@ -1,6 +1,6 @@
 import { loadArcGISJSAPIModules } from 'jimu-core'
 import { AUDIOM_AVATAR_LAYER_ID, AUDIOM_COMPASS_RADIUS } from './chrome'
-import { ALL_FEATURES_WHERE, DISPLAY_NAME_FIELDS, isPlaceName, objectIdFieldOf, placeName, plainAttributes, queryFields } from './featureFields'
+import { ALL_FEATURES_WHERE, ALL_FIELDS, DISPLAY_NAME_FIELDS, isPlaceName, layerFieldNames, objectIdFieldOf, placeName, plainAttributes, queryFields } from './featureFields'
 import { isPaintedRenderer } from './audiomSymbols'
 import { Wkid } from './spatialReference'
 import type { ReportedAvatar } from './reportedAvatar'
@@ -61,6 +61,8 @@ export interface MapHitGraphic {
     listMode?: string
     isBasemap?: boolean
     type?: string
+    definitionExpression?: string | null
+    fields?: Array<{ name?: string }>
   }
 }
 
@@ -141,6 +143,11 @@ export interface MountedMapView {
   on?: (eventName: string, handler: (event: MapViewEvent) => void) => MapViewHandle
   hitTest?: (event: unknown) => Promise<MapViewHit>
   graphics?: { remove?: (graphic: unknown) => void, add?: (graphic: unknown) => void }
+  /** Layer-view filter. The floor the map draws is here, not on the layer query. */
+  whenLayerView?: (layer: unknown) => Promise<{
+    filter?: { where?: string } | null
+    visible?: boolean
+  } | null | undefined>
 }
 
 export interface MountedMapSurface {
@@ -640,15 +647,99 @@ function ringArea (rings: number[][][] | undefined): number {
 
 function isDataLayer (layer: NonNullable<MapHitGraphic['layer']>): boolean {
   if (layer.visible === false || layer.listMode === 'hide' || layer.isBasemap) return false
+  if (placeHidden?.(layer)) return false
   if (layer.id === AUDIOM_AVATAR_LAYER_ID) return false
   if (layer.type && layer.type !== 'feature') return false
   return typeof layer.queryFeatures === 'function' && typeof layer.createQuery === 'function'
 }
 
+type PlaceLayer = NonNullable<MapHitGraphic['layer']>
+type PlaceWhere = (view: MountedMapView, layer: PlaceLayer) => Promise<string | null>
+
+/** Legend eye and the floor the view is drawing. The widget binds these. */
+let placeWhere: PlaceWhere | null = null
+let placeHidden: ((layer: PlaceLayer) => boolean) | null = null
+
+export function bindVisiblePlaces (where: PlaceWhere | null, hidden: ((layer: PlaceLayer) => boolean) | null = null): void {
+  placeWhere = where
+  placeHidden = hidden
+}
+
+function andWhere (base: string | undefined, extra: string | null): string {
+  const right = extra?.trim()
+  if (!right || right === '1=1') return base?.trim() || ALL_FEATURES_WHERE
+  const left = base?.trim()
+  if (!left || left === '1=1') return right
+  return `(${left}) AND (${right})`
+}
+
+function fieldValue (attributes: Record<string, unknown>, field: string): unknown {
+  if (field in attributes) return attributes[field]
+  const target = field.toUpperCase()
+  for (const key of Object.keys(attributes)) {
+    if (key.toUpperCase() === target) return attributes[key]
+  }
+  return undefined
+}
+
+function unquoteLiteral (literal: string): string {
+  const text = literal.trim()
+  if (text.startsWith("'") && text.endsWith("'")) return text.slice(1, -1).replace(/''/g, "'")
+  return text
+}
+
+/** True when the feature's own floor value is not one the where still draws. */
+function outsideDrawnWhere (
+  attributes: Record<string, unknown> | null | undefined,
+  where: string | null
+): boolean {
+  if (!attributes || !where || where === '1=1' || where === '1=0') return false
+  const clauses = where.split(/\s+AND\s+/i)
+  for (const clause of clauses) {
+    const text = clause.trim().replace(/^\(+|\)+$/g, '')
+    const equal = text.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*('(?:''|[^'])*'|-?\d+(?:\.\d+)?)$/)
+    const list = text.match(/^([A-Za-z_][A-Za-z0-9_]*)\s+IN\s*\(([^)]*)\)$/i)
+    const field = equal?.[1] || list?.[1]
+    if (!field) continue
+    const raw = fieldValue(attributes, field)
+    if (raw == null || String(raw).trim() === '') continue
+    const value = String(raw).trim()
+    const allowed = equal
+      ? [unquoteLiteral(equal[2])]
+      : (list?.[2] || '').split(',').map(unquoteLiteral).filter(Boolean)
+    if (!allowed.includes(value)) return true
+  }
+  return false
+}
+
+function fieldsInWhere (where: string): string[] {
+  const names: string[] = []
+  for (const clause of where.split(/\s+AND\s+/i)) {
+    const match = clause.match(/([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|IN\s*\()/i)
+    if (match && !names.includes(match[1])) names.push(match[1])
+  }
+  return names
+}
+
+async function viewFilterWhere (view: MountedMapView, layer: PlaceLayer): Promise<string | null> {
+  if (typeof view.whenLayerView !== 'function') return null
+  try {
+    const layerView = await view.whenLayerView(layer)
+    if (!layerView) return null
+    if (layerView.visible === false) return '1=0'
+    const where = layerView.filter?.where
+    return typeof where === 'string' && where.trim() ? where.trim() : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * One place name per visible layer under the point, largest first.
  * The hit graphic often has only the painted field, so each layer is queried
- * for its display field. A hidden layer is skipped: its eye is off.
+ * for its display field. A hidden layer is skipped: its eye is off. A floor
+ * the view is not drawing is skipped too. That filter is on the layer view,
+ * so a layer query has to copy it or every stacked floor is named.
  */
 export async function namesAtPoint (
   view: MountedMapView | null | undefined,
@@ -665,7 +756,18 @@ export async function namesAtPoint (
     try {
       const query = layer.createQuery?.()
       if (!query || typeof layer.queryFeatures !== 'function') continue
-      if (!query.where) query.where = ALL_FEATURES_WHERE
+      let drawn: string | null = null
+      if (view) {
+        try {
+          drawn = placeWhere ? await placeWhere(view, layer) : await viewFilterWhere(view, layer)
+        } catch {
+          drawn = await viewFilterWhere(view, layer)
+        }
+      }
+      // 1=0 is a hidden layer or a layer view that is not drawn.
+      if (drawn === '1=0') continue
+      if (!query.where) query.where = layer.definitionExpression || ALL_FEATURES_WHERE
+      query.where = andWhere(query.where, drawn)
       query.geometry = {
         type: 'point',
         x: longitude,
@@ -674,6 +776,14 @@ export async function namesAtPoint (
       }
       query.spatialRelationship = 'intersects'
       query.outFields = nameFields(layer)
+      if (drawn && query.outFields && !query.outFields.includes(ALL_FIELDS)) {
+        const known = layerFieldNames(layer)
+        for (const field of fieldsInWhere(drawn)) {
+          if (query.outFields.includes(field)) continue
+          if (known.size > 0 && ![...known].some((name) => name.toUpperCase() === field.toUpperCase())) continue
+          query.outFields.push(field)
+        }
+      }
       query.returnGeometry = true
       query.outSpatialReference = { wkid: Wkid.Wgs84 }
       query.num = NAMES_AT_POINT_LIMIT
@@ -690,6 +800,7 @@ export async function namesAtPoint (
       }
       for (const feature of result?.features || []) {
         const attributes = plainAttributes(feature.attributes)
+        if (outsideDrawnWhere(attributes, drawn)) continue
         let name = placeName(attributes, layer)
         if (!name && attributes[objectIdFieldOf(layer)] != null) {
           const details = await featureDetails({ attributes, layer })

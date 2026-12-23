@@ -1,0 +1,6 @@
+{
+	"id": "indoor-visible-floor-names",
+	"category": "Fixed",
+	"summary": "A bundled indoor tooltip and step name only the floor the map is drawing.",
+	"details": "The floor filter lives on the layer view, so a layer query was naming every stacked floor and every hidden layer under the avatar. Tooltip and speech now use the floor the view is drawing, and a layer whose eye is off is left out of both."
+}

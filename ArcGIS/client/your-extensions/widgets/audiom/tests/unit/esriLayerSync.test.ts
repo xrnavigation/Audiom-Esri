@@ -7,6 +7,7 @@ import {
   reapplyFloorFilters,
   setEsriFloor,
   setEsriLayerVisible,
+  visibleFeatureWhere,
   withoutFloorFilter
 } from '../../src/runtime/esriLayerSync'
 
@@ -101,6 +102,10 @@ describe('Esri floor filter', () => {
     expect(sites.definitionExpression).toBeUndefined()
     expect(view.filters.get('Units')).toBe(`LEVEL_ID = '${LEVEL_1}'`)
     expect(units.refreshes).toBe(0)
+    // The test view cannot read the filter it stored. Speech still has to
+    // name only this floor, from the clause the legend applied.
+    expect(await visibleFeatureWhere(view, units)).toBe(`LEVEL_ID = '${LEVEL_1}'`)
+    expect(await visibleFeatureWhere(view, sites)).toBeNull()
   })
 
   it('switches floors without wrapping the original expression twice', async () => {

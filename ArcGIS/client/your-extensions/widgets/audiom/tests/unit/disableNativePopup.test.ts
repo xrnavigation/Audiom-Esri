@@ -1,4 +1,4 @@
-import { disableNativePopup, featureDetails, graphicIsRendered, graphicName, hitFeatureData, hitFeatureName, hitFeatureNames, namesAtPoint, renderedGraphic, resolvePopupTitle, roomUnderHit, type MountedMapView } from '../../src/runtime/esriMapSurface'
+import { bindVisiblePlaces, disableNativePopup, featureDetails, graphicIsRendered, graphicName, hitFeatureData, hitFeatureName, hitFeatureNames, namesAtPoint, renderedGraphic, resolvePopupTitle, roomUnderHit, type MountedMapView } from '../../src/runtime/esriMapSurface'
 
 describe('disableNativePopup', () => {
   it('turns click-to-open off and closes one that is already open', () => {
@@ -226,6 +226,101 @@ describe('namesAtPoint', () => {
       }
     } as unknown as MountedMapView, -102.3, 45.13)
     expect(names).toEqual(['South Dakota', 'Wind Advisory', 'Northern Perkins'])
+  })
+
+  it('names only the floor the view is drawing, not hidden floors or hidden layers', async () => {
+    const level1 = '{LEVEL-1}'
+    const asked: string[] = []
+    const ring = (size: number) => [[-117.2, 34.05], [-117.2 + size, 34.05], [-117.2 + size, 34.05 + size], [-117.2, 34.05]]
+    const layer = (
+      id: string,
+      displayField: string,
+      rows: Array<{ name: string, level?: string }>,
+      visible = true
+    ) => ({
+      id,
+      title: id,
+      type: 'feature',
+      visible,
+      displayField,
+      objectIdField: 'OBJECTID',
+      fields: [{ name: 'OBJECTID' }, { name: displayField }, { name: 'LEVEL_ID' }],
+      createQuery () { return {} },
+      queryFeatures (query: { where?: string }) {
+        asked.push(`${id}:${query.where || ''}`)
+        // Ignore the where, as a layer query does when the floor filter is
+        // only on the layer view. The caller has to drop the other floors.
+        return Promise.resolve({
+          features: rows.map((row, index) => ({
+            attributes: {
+              OBJECTID: index + 1,
+              [displayField]: row.name,
+              LEVEL_ID: row.level
+            },
+            geometry: { rings: [ring(0.01 + index)] }
+          }))
+        })
+      }
+    })
+    const names = await namesAtPoint({
+      map: {
+        allLayers: {
+          forEach (fn) {
+            fn(layer('Levels', 'NAME', [
+              { name: 'Level 1', level: level1 },
+              { name: 'Level 2', level: '{LEVEL-2}' },
+              { name: 'Level 3', level: '{LEVEL-3}' }
+            ]))
+            fn(layer('Units', 'NAME', [
+              { name: 'L1 Corridor', level: level1 },
+              { name: 'L2 Corridor', level: '{LEVEL-2}' },
+              { name: 'L3 Corridor', level: '{LEVEL-3}' }
+            ]))
+            fn(layer('Sites', 'NAME', [{ name: 'Esri Campus', level: level1 }], false))
+          }
+        }
+      },
+      whenLayerView: async () => ({
+        filter: { where: `LEVEL_ID = '${level1}'` }
+      })
+    } as unknown as MountedMapView, -117.195, 34.056)
+    expect(names.sort()).toEqual(['L1 Corridor', 'Level 1'])
+    expect(asked.every((where) => where.includes(level1))).toBe(true)
+    expect(asked.some((where) => where.startsWith('Sites:'))).toBe(false)
+  })
+
+  it('uses the floor the legend is drawing when the layer view will not report its filter', async () => {
+    const level1 = '{LEVEL-1}'
+    const rows = [
+      { NAME: 'L1 Corridor', LEVEL_ID: level1 },
+      { NAME: 'L2 Corridor', LEVEL_ID: '{LEVEL-2}' }
+    ]
+    const units = {
+      id: 'Units',
+      title: 'Units',
+      type: 'feature',
+      visible: true,
+      displayField: 'NAME',
+      fields: [{ name: 'NAME' }, { name: 'LEVEL_ID' }],
+      createQuery () { return {} },
+      queryFeatures () {
+        return Promise.resolve({
+          features: rows.map((attributes, index) => ({
+            attributes: { OBJECTID: index + 1, ...attributes },
+            geometry: { rings: [[[-117.2, 34.05], [-117.19, 34.05], [-117.19, 34.06], [-117.2, 34.05]]] }
+          }))
+        })
+      }
+    }
+    bindVisiblePlaces(async () => `LEVEL_ID = '${level1}'`, () => false)
+    try {
+      const names = await namesAtPoint({
+        map: { allLayers: { forEach (fn) { fn(units) } } }
+      } as unknown as MountedMapView, -117.195, 34.056)
+      expect(names).toEqual(['L1 Corridor'])
+    } finally {
+      bindVisiblePlaces(null)
+    }
   })
 })
 
