@@ -29,6 +29,8 @@ export interface SymbolLayer {
   type?: string
   geometryType?: string
   objectIdField?: string
+  /** Host eye. Off means the layer is in the legend but not drawn. */
+  visible?: boolean
   /** Service column used as the spoken title. Not a category. */
   displayField?: string
   /** Service subtype column. The snapshot copies a short value into ruleType. */

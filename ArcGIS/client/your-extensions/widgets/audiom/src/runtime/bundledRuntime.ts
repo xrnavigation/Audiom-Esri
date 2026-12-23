@@ -387,7 +387,9 @@ export function startBundledRuntime (options: BundledRuntimeOptions): BundledRun
     }
   }
   handle.evaluate = async (rulesUrl, mapType, attributes) => {
-    const records: HostRecord[] = attributes.map((row, index) => ({
+    // The return annotation is the contextual type. Without it, `null` widens
+    // to any and the paint record is not a HostRecord.
+    const records = attributes.map((row, index): HostRecord => ({
       key: { mainDataSourceId: instanceId, backingLayerId: 'paint', recordId: String(index) },
       attributes: jsonAttributes(row),
       geometry: null

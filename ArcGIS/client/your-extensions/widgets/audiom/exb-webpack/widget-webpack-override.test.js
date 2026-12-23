@@ -63,6 +63,15 @@ async function main () {
   assert.ok(config.snapshot.unmanagedPaths.some((pattern) =>
     pattern.test('widgets/audiom/node_modules/@xrnavigation/audiom-runtime/dist/in-process.js')
   ), 'a runtime package rebuild must invalidate the widget watch')
+  const oldWebpack = { resolve: {}, module: { rules: [] }, snapshot: { managedPaths: [/node_modules/] } }
+  overlay.watchRuntimePackage(oldWebpack, false)
+  assert.strictEqual(oldWebpack.snapshot.unmanagedPaths, undefined,
+    'Experience Builder 1.12–1.14 reject snapshot.unmanagedPaths')
+  assert.ok(oldWebpack.snapshot.managedPaths.some((pattern) =>
+    pattern.test('widgets/audiom/node_modules/react/index.js') &&
+    !pattern.test('widgets/audiom/node_modules/@xrnavigation/audiom-runtime/dist/in-process.js') &&
+    !pattern.test('node_modules/.pnpm/pkg/node_modules/@xrnavigation/audiom-runtime/dist/in-process.js')
+  ), 'older webpack still watches the runtime package')
   assert.strictEqual(alias['node-fetch'], path.join(__dirname, 'browser-fetch.js'))
   assert.strictEqual(await externalFor(config, 'node:zlib'), 'var {}')
 

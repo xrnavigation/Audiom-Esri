@@ -215,14 +215,7 @@ function aliasAudiomRuntime (config) {
   aliases['node-fetch'] = browserFetch
   aliases['node-fetch$'] = browserFetch
   config.resolve.alias = Object.assign({}, config.resolve.alias, aliases)
-  // node_modules is immutable during watch. The runtime is a local package,
-  // so a rebuild of its dist must invalidate this compilation.
-  config.snapshot = config.snapshot || {}
-  const unmanaged = Array.isArray(config.snapshot.unmanagedPaths)
-    ? config.snapshot.unmanagedPaths.slice()
-    : []
-  unmanaged.push(/[\\/]@xrnavigation[\\/]audiom-runtime[\\/]/)
-  config.snapshot.unmanagedPaths = unmanaged
+  watchRuntimePackage(config)
   const extensions = config.resolve.extensions || []
   if (!extensions.includes('.ts')) {
     config.resolve.extensions = ['.ts', '.tsx'].concat(extensions)
@@ -318,20 +311,62 @@ function aliasAudiomRuntime (config) {
 }
 
 function webpackSupportsEagerImports () {
+  return webpackSchemaIncludes('"dynamicImportMode"', 'dynamicImportMode')
+}
+
+/** unmanagedPaths is not in the snapshot schema Experience Builder 1.12–1.14 validate. */
+function webpackSupportsUnmanagedPaths () {
+  return webpackSchemaIncludes('"unmanagedPaths"', 'unmanagedPaths')
+}
+
+function webpackSchemaIncludes (schemaToken, checkToken) {
   try {
     const dir = path.dirname(require.resolve('webpack/package.json'))
     const schema = path.join(dir, 'schemas', 'WebpackOptions.json')
     if (fs.existsSync(schema)) {
-      return fs.readFileSync(schema, 'utf8').includes('"dynamicImportMode"')
+      return fs.readFileSync(schema, 'utf8').includes(schemaToken)
     }
     const check = path.join(dir, 'schemas', 'WebpackOptions.check.js')
-    return fs.existsSync(check) && fs.readFileSync(check, 'utf8').includes('dynamicImportMode')
+    return fs.existsSync(check) && fs.readFileSync(check, 'utf8').includes(checkToken)
   } catch (err) {
     return false
   }
 }
 
-module.exports = function (webpackConfigs) {
+const RUNTIME_SNAPSHOT = /[\\/]@xrnavigation[\\/]audiom-runtime[\\/]/
+// A later node_modules segment, as in a pnpm path, must not keep the package managed.
+const MANAGED_EXCEPT_RUNTIME = /[\\/]node_modules[\\/](?!.*@xrnavigation[\\/]audiom-runtime[\\/])/
+
+function coversNodeModules (pattern) {
+  if (pattern instanceof RegExp) return pattern.source.includes('node_modules')
+  return typeof pattern === 'string' && pattern.split(/[/\\]/).includes('node_modules')
+}
+
+/**
+ * node_modules is immutable during watch. The runtime is a local package, so a
+ * rebuild of its dist must invalidate this compilation. 1.12–1.14 reject
+ * unmanagedPaths, so those builds leave the package out of managedPaths.
+ */
+function watchRuntimePackage (config, supportsUnmanaged) {
+  config.snapshot = config.snapshot || {}
+  const useUnmanaged = supportsUnmanaged === undefined
+    ? webpackSupportsUnmanagedPaths()
+    : supportsUnmanaged
+  if (useUnmanaged) {
+    const unmanaged = Array.isArray(config.snapshot.unmanagedPaths)
+      ? config.snapshot.unmanagedPaths.slice()
+      : []
+    unmanaged.push(RUNTIME_SNAPSHOT)
+    config.snapshot.unmanagedPaths = unmanaged
+    return
+  }
+  const managed = (Array.isArray(config.snapshot.managedPaths) ? config.snapshot.managedPaths : [])
+    .filter((pattern) => !coversNodeModules(pattern))
+  managed.push(MANAGED_EXCEPT_RUNTIME)
+  config.snapshot.managedPaths = managed
+}
+
+function overlay (webpackConfigs) {
   // 1.16+ passes the array from getWidgetsWebpackConfigs. 1.12–1.15 pass
   // the single object from getWidgetsWebpackConfig.
   const configs = Array.isArray(webpackConfigs) ? webpackConfigs : [webpackConfigs]
@@ -340,3 +375,6 @@ module.exports = function (webpackConfigs) {
   })
   return webpackConfigs
 }
+
+overlay.watchRuntimePackage = watchRuntimePackage
+module.exports = overlay

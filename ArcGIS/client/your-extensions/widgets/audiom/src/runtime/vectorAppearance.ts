@@ -41,7 +41,8 @@ const normalize = (value: string): string =>
   value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' ')
 
 const displayLabel = (value: string): string =>
-  value.replaceAll('_', ' ').replace(/\s+/g, ' ').trim()
+  // replaceAll is ES2021. This client's lib is ES6.
+  value.replace(/_/g, ' ').replace(/\s+/g, ' ').trim()
 
 export interface VisualCategory {
   key: string
