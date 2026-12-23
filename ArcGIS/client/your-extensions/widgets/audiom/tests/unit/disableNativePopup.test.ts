@@ -1,4 +1,4 @@
-import { bindVisiblePlaces, disableNativePopup, featureDetails, graphicIsRendered, graphicName, hitFeatureData, hitFeatureName, hitFeatureNames, namesAtPoint, renderedGraphic, resolvePopupTitle, roomUnderHit, type MountedMapView } from '../../src/runtime/esriMapSurface'
+import { bindPlaceRules, bindVisiblePlaces, disableNativePopup, featureDetails, graphicIsRendered, graphicName, hitFeatureData, hitFeatureName, hitFeatureNames, namesAtPoint, renderedGraphic, resolvePopupTitle, roomUnderHit, type MountedMapView } from '../../src/runtime/esriMapSurface'
 
 describe('disableNativePopup', () => {
   it('turns click-to-open off and closes one that is already open', () => {
@@ -320,6 +320,55 @@ describe('namesAtPoint', () => {
       expect(names).toEqual(['L1 Corridor'])
     } finally {
       bindVisiblePlaces(null)
+    }
+  })
+
+  it('does not add the floor the rules file leaves unnamed', async () => {
+    const level1 = '{LEVEL-1}'
+    const layer = (
+      id: string,
+      rows: Array<Record<string, unknown>>
+    ) => ({
+      id,
+      title: id,
+      type: 'feature',
+      visible: true,
+      displayField: 'NAME',
+      objectIdField: 'OBJECTID',
+      fields: [{ name: 'NAME' }, { name: 'USE_TYPE' }, { name: 'LEVEL_ID' }],
+      createQuery () { return {} },
+      queryFeatures () {
+        return Promise.resolve({
+          features: rows.map((attributes, index) => ({
+            attributes: { OBJECTID: index + 1, ...attributes },
+            geometry: { rings: [[[-117.2, 34.05], [-117.19, 34.05], [-117.19, 34.06], [-117.2, 34.05]]] }
+          }))
+        })
+      }
+    })
+    // The indoor rules name a corridor and exclude Level. The floor catalog
+    // has no USE_TYPE, so no rule matches and the embed does not say it.
+    bindPlaceRules(async (_layer, rows) => rows.map((row) =>
+      row.USE_TYPE === 'Corridor' ? { name: row.NAME, ruleType: 'walkway' } : null
+    ))
+    try {
+      const names = await namesAtPoint({
+        map: {
+          allLayers: {
+            forEach (fn) {
+              fn(layer('Levels', [{ NAME: 'Level 1', LEVEL_ID: level1 }]))
+              fn(layer('Units', [
+                { NAME: 'L1 Corridor', USE_TYPE: 'Corridor', LEVEL_ID: level1 },
+                { NAME: 'Level plate', USE_TYPE: 'Level', LEVEL_ID: level1 }
+              ]))
+            }
+          }
+        },
+        whenLayerView: async () => ({ filter: { where: `LEVEL_ID = '${level1}'` } })
+      } as unknown as MountedMapView, -117.195, 34.056)
+      expect(names).toEqual(['L1 Corridor'])
+    } finally {
+      bindPlaceRules(null)
     }
   })
 })

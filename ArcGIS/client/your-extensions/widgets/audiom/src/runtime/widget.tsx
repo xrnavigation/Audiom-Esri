@@ -19,7 +19,7 @@ import { bundledStatus, paintAudiomStyles, restoreAudiomStyles, sendFollowHit, s
 import { bundledStatusLine } from './statusLine'
 import { holdAudiomRenderer, VectorStyleMode, type SymbolLayer } from './audiomSymbols'
 import { needsSpeechCoverage, snapshotFeaturesFromMapView, stepTarget, type MapSnapshot, type SnapshotMapTypeHint, type SpeechCoverage } from './mapSnapshot'
-import { resolveRulesFileUrl } from './rulesStyle'
+import { resolveRulesFileUrl, rulesUrlForLayer } from './rulesStyle'
 import { bundledSoundpackName, resolveSoundpackFallbackUrl, resolveSoundpackUrl } from './soundpackUrl'
 import { MapType } from '@xrnavigation/audiom-embedder/dist/AudiomSource'
 import { StepSize, StepSizeUnit } from '@xrnavigation/audiom-embedder/dist/StepSize'
@@ -40,6 +40,7 @@ import {
   featureScreenPoint,
   dropViewPoint,
   mapPointFromScreen,
+  bindPlaceRules,
   bindVisiblePlaces,
   namesAtPoint,
   readMountedSurface,
@@ -66,6 +67,13 @@ import { ownedMapDataSourceId, publishOwnedMapView } from './publishMapView'
 import { viewpointReadyForItem } from './mapViewpoint'
 
 const { useState, useEffect, useRef, useCallback, useMemo } = React
+
+/** The contract names Travel `standard`. */
+function spokenMapType (mapType: string | undefined): 'standard' | 'indoor' | 'heatmap' {
+  if (mapType === MapType.Heatmap || mapType === 'heatmap') return 'heatmap'
+  if (mapType === MapType.Indoor || mapType === 'indoor') return 'indoor'
+  return 'standard'
+}
 
 /**
  * Indoor and Travel name the plot. The statistic line is heatmap content,
@@ -538,6 +546,31 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
     sanitizedConfig.showMapLabels !== false
   )
   bundledHandleRef.current = bundledHandle
+  const placeRulesKey = snapshotMapTypes.map((item) =>
+    `${item.id || ''}\u0000${item.title || ''}\u0000${item.rulesFileUrl || ''}\u0000${item.mapType || ''}`
+  ).join('\u0001')
+  useEffect(() => {
+    if (runtimeLocation !== RuntimeLocation.Bundled || !bundledHandle) {
+      bindPlaceRules(null)
+      return
+    }
+    const hints = snapshotMapTypes
+    bindPlaceRules(async (layer, rows) => {
+      const rulesUrl = rulesUrlForLayer(layer, hints)
+      if (!rulesUrl || !rows.length) return null
+      const hint = hints.find((item) =>
+        (item.id && item.id === layer.id) || (item.title && item.title === layer.title)
+      ) || hints.find((item) => item.rulesFileUrl === rulesUrl)
+      try {
+        return await bundledHandle.evaluate(rulesUrl, spokenMapType(hint?.mapType), rows)
+      } catch {
+        return null
+      }
+    })
+    return () => bindPlaceRules(null)
+    // snapshotMapTypes is rebuilt each render. placeRulesKey is that list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bundledHandle, placeRulesKey, runtimeLocation])
   const popupGeneration = useRef(0)
   const showMapControls = sanitizedConfig.showMapControls !== false
   useEsriLegendSync(mapSurface?.view as unknown as EsriFloorView | undefined, runtimeStyle, runtimeLocation === RuntimeLocation.Bundled)

@@ -656,13 +656,29 @@ function isDataLayer (layer: NonNullable<MapHitGraphic['layer']>): boolean {
 type PlaceLayer = NonNullable<MapHitGraphic['layer']>
 type PlaceWhere = (view: MountedMapView, layer: PlaceLayer) => Promise<string | null>
 
+/**
+ * Rule outputs for the features under the point, null where the rules exclude
+ * the feature or no rule matches. A null return means this layer has no rules
+ * file, so the display field is still the place.
+ */
+type PlaceRules = (
+  layer: PlaceLayer,
+  rows: Array<Record<string, unknown>>
+) => Promise<Array<Record<string, unknown> | null> | null>
+
 /** Legend eye and the floor the view is drawing. The widget binds these. */
 let placeWhere: PlaceWhere | null = null
 let placeHidden: ((layer: PlaceLayer) => boolean) | null = null
+let placeRules: PlaceRules | null = null
 
 export function bindVisiblePlaces (where: PlaceWhere | null, hidden: ((layer: PlaceLayer) => boolean) | null = null): void {
   placeWhere = where
   placeHidden = hidden
+}
+
+/** The embed drops a feature the rules exclude and a feature no rule names. */
+export function bindPlaceRules (rules: PlaceRules | null): void {
+  placeRules = rules
 }
 
 function andWhere (base: string | undefined, extra: string | null): string {
@@ -775,7 +791,9 @@ export async function namesAtPoint (
         spatialReference: { wkid: Wkid.Wgs84 }
       }
       query.spatialRelationship = 'intersects'
-      query.outFields = nameFields(layer)
+      // Rules read USE_TYPE. Name columns alone make every indoor feature miss
+      // and the step would say nothing, or the floor catalog would still be named.
+      query.outFields = placeRules ? queryFields(layer, 'all') : nameFields(layer)
       if (drawn && query.outFields && !query.outFields.includes(ALL_FIELDS)) {
         const known = layerFieldNames(layer)
         for (const field of fieldsInWhere(drawn)) {
@@ -788,27 +806,49 @@ export async function namesAtPoint (
       query.outSpatialReference = { wkid: Wkid.Wgs84 }
       query.num = NAMES_AT_POINT_LIMIT
       let result: { features?: Array<{ attributes?: Record<string, unknown>, geometry?: { rings?: number[][][] } }> } | undefined
+      let rulesApply = Boolean(placeRules)
       try {
         result = await layer.queryFeatures(query)
       } catch {
         // A catalog that names a column the service rejects must not hide
-        // the state. The display field alone is the place.
+        // the state. The display field alone is the place. Those columns are
+        // not enough to apply the rules file, so this retry does not.
+        rulesApply = false
         const displayOnly = [layer.displayField, layer.objectIdField].filter((field): field is string => Boolean(field))
         if (!displayOnly.length || displayOnly.join('\u0000') === (query.outFields || []).join('\u0000')) continue
         query.outFields = displayOnly
         result = await layer.queryFeatures(query)
       }
+      const candidates: Array<{ attributes: Record<string, unknown>, area: number }> = []
       for (const feature of result?.features || []) {
         const attributes = plainAttributes(feature.attributes)
         if (outsideDrawnWhere(attributes, drawn)) continue
-        let name = placeName(attributes, layer)
+        candidates.push({ attributes, area: ringArea(feature.geometry?.rings) })
+      }
+      let outputs: Array<Record<string, unknown> | null> | null = null
+      if (rulesApply && placeRules && candidates.length) {
+        try {
+          outputs = await placeRules(layer, candidates.map((item) => item.attributes))
+        } catch {
+          // The rules file could not be read. The display field is still a place.
+          outputs = null
+        }
+      }
+      for (let index = 0; index < candidates.length; index += 1) {
+        const output = outputs?.[index]
+        // Null is a feature the rules exclude, or one no rule matches. The
+        // floor catalog is the second: the embed does not say "and Level 1".
+        if (outputs && !output) continue
+        const attributes = output ? { ...candidates[index].attributes, ...output } : candidates[index].attributes
+        const ruled = typeof output?.name === 'string' ? output.name.trim() : ''
+        let name = ruled && isPlaceName(ruled, layer) ? ruled : placeName(attributes, layer)
         if (!name && attributes[objectIdFieldOf(layer)] != null) {
           const details = await featureDetails({ attributes, layer })
           name = details.name
         }
         if (!name || seen.has(name)) continue
         seen.add(name)
-        found.push({ name, area: ringArea(feature.geometry?.rings) })
+        found.push({ name, area: candidates[index].area })
       }
     } catch {
       // A layer that cannot be queried is not a place under the indicator.
