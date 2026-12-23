@@ -179,7 +179,7 @@ describe('namesAtPoint', () => {
       }
     }
     const names = await namesAtPoint({
-      map: { allLayers: { forEach (fn) { fn(states); fn(zones); fn(hidden) } } }
+      map: { allLayers: { forEach (fn: (layer: unknown) => void) { fn(states); fn(zones); fn(hidden) } } }
     } as unknown as MountedMapView, -102.3, 45.13)
     expect(names).toEqual(['South Dakota', 'Northern Perkins'])
   })
@@ -217,7 +217,7 @@ describe('namesAtPoint', () => {
     const names = await namesAtPoint({
       map: {
         allLayers: {
-          forEach (fn) {
+          forEach (fn: (layer: unknown) => void) {
             fn(layer('states', 'Name', ['OBJECTID', 'Name'], 'South Dakota', 2))
             fn(layer('events', 'Event', ['OBJECTID', 'Event'], 'Wind Advisory', 0.2))
             fn(layer('zones', 'Name', ['OBJECTID', 'Name'], 'Northern Perkins', 0.05))
@@ -265,7 +265,7 @@ describe('namesAtPoint', () => {
     const names = await namesAtPoint({
       map: {
         allLayers: {
-          forEach (fn) {
+          forEach (fn: (layer: unknown) => void) {
             fn(layer('Levels', 'NAME', [
               { name: 'Level 1', level: level1 },
               { name: 'Level 2', level: '{LEVEL-2}' },
@@ -315,7 +315,7 @@ describe('namesAtPoint', () => {
     bindVisiblePlaces(async () => `LEVEL_ID = '${level1}'`, () => false)
     try {
       const names = await namesAtPoint({
-        map: { allLayers: { forEach (fn) { fn(units) } } }
+        map: { allLayers: { forEach (fn: (layer: unknown) => void) { fn(units) } } }
       } as unknown as MountedMapView, -117.195, 34.056)
       expect(names).toEqual(['L1 Corridor'])
     } finally {
@@ -355,7 +355,7 @@ describe('namesAtPoint', () => {
       const names = await namesAtPoint({
         map: {
           allLayers: {
-            forEach (fn) {
+            forEach (fn: (layer: unknown) => void) {
               fn(layer('Levels', [{ NAME: 'Level 1', LEVEL_ID: level1 }]))
               fn(layer('Units', [
                 { NAME: 'L1 Corridor', USE_TYPE: 'Corridor', LEVEL_ID: level1 },
