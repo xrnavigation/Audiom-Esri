@@ -10,6 +10,55 @@ export const DISPLAY_NAME_FIELDS = [
 /** A warning's spoken name is its subject, not a name column. Tried after the display field. */
 const SUBJECT_FIELDS = ['Event', 'event', 'EVENT'] as const
 
+/** Esri's usual object id when a layer does not name one. */
+export const DEFAULT_OBJECT_ID_FIELD = 'OBJECTID'
+
+/** A query that does not add its own filter. */
+export const ALL_FEATURES_WHERE = '1=1'
+
+/** Every published column. Never combined with a guessed name. */
+export const ALL_FIELDS = '*'
+
+/**
+ * Synthetic record id for a style-legend name. Not a navigable feature.
+ * Audiom-Front-End/src/runtime/hostIds.ts must keep this prefix.
+ */
+export const LEGEND_RECORD_PREFIX = 'legend:'
+
+/** Experience Builder layer ids, and the record id built from one. Not a place. */
+export const LAYER_ID_PATTERN = /-layer-\d/i
+
+/** A short token, not a title. A name with spaces is not a category. */
+export const MAX_CATEGORY_LENGTH = 40
+
+/** Columns a plain layer uses for the kind of place, not its spoken title. */
+export const CATEGORY_FIELDS = [
+  'ruleType', 'RuleType', 'type', 'Type', 'TYPE', 'category', 'Category',
+  'CATEGORY', 'class', 'Class', 'CLASS', 'fclass', 'amenity', 'Amenity',
+  'landuse', 'Landuse', 'LANDUSE'
+] as const
+
+const QUERY_ID_FIELDS = [DEFAULT_OBJECT_ID_FIELD, 'FID'] as const
+
+/** Accessor fields Object.keys can miss. Includes the name and subject columns. */
+const ACCESSOR_FIELDS = [
+  DEFAULT_OBJECT_ID_FIELD, 'objectid', 'FID', 'fid',
+  ...DISPLAY_NAME_FIELDS,
+  ...SUBJECT_FIELDS
+] as const
+
+export function objectIdFieldOf (layer?: { objectIdField?: string | null } | null): string {
+  return layer?.objectIdField || DEFAULT_OBJECT_ID_FIELD
+}
+
+export function legendRecordId (value: string): string {
+  return `${LEGEND_RECORD_PREFIX}${value}`
+}
+
+export function isLegendRecordId (id: string): boolean {
+  return id.startsWith(LEGEND_RECORD_PREFIX)
+}
+
 type FieldRecord = { name?: string | null }
 type FieldCatalog = Array<FieldRecord> | {
   forEach?: (fn: (field: FieldRecord) => void) => void
@@ -51,14 +100,13 @@ export function layerFieldNames (layer?: FieldLayer | null): Set<string> {
  */
 export function queryFields (layer?: FieldLayer | null, mode: 'names' | 'all' = 'names'): string[] {
   const known = layerFieldNames(layer)
-  if (mode === 'all') return known.size > 0 ? [...known] : ['*']
+  if (mode === 'all') return known.size > 0 ? [...known] : [ALL_FIELDS]
   const wanted = [
     layer?.displayField,
     layer?.objectIdField,
     ...SUBJECT_FIELDS,
     ...DISPLAY_NAME_FIELDS,
-    'OBJECTID',
-    'FID'
+    ...QUERY_ID_FIELDS
   ]
   const out: string[] = []
   const seen = new Set<string>()
@@ -70,12 +118,12 @@ export function queryFields (layer?: FieldLayer | null, mode: 'names' | 'all' = 
     out.push(field)
   }
   if (out.length) return out
-  return ['*']
+  return [ALL_FIELDS]
 }
 
 /** Experience Builder layer ids, and the record id we build from one. Not a place. */
 export function looksLikeLayerId (value: string): boolean {
-  return /-layer-\d/i.test(value)
+  return LAYER_ID_PATTERN.test(value)
 }
 
 /** "US States and Territories" and "US States and Territories:" name the layer, not the state. */
@@ -129,7 +177,7 @@ export function plainAttributes (attributes: unknown): Record<string, unknown> {
     if (json && typeof json === 'object') Object.assign(copy, json)
   }
   for (const key of Object.keys(source)) copy[key] = source[key]
-  for (const field of ['OBJECTID', 'objectid', 'FID', 'Name', 'NAME', 'name', 'Event', 'event', 'EVENT']) {
+  for (const field of ACCESSOR_FIELDS) {
     if (copy[field] === undefined && source[field] !== undefined) copy[field] = source[field]
   }
   return copy

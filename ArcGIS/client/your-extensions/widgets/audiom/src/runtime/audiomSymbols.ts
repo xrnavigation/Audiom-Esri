@@ -15,6 +15,13 @@ import {
   patternToken as canonicalPatternToken
 } from './patternTiles'
 import { geometryKind, resolveVectorAppearance, type AppearanceGeometry } from './vectorAppearance'
+import {
+  ALL_FIELDS,
+  CATEGORY_FIELDS as SHORT_CATEGORY_FIELDS,
+  DEFAULT_OBJECT_ID_FIELD,
+  MAX_CATEGORY_LENGTH,
+  objectIdFieldOf
+} from './featureFields'
 
 export { patternLegend } from './patternTiles'
 
@@ -99,6 +106,25 @@ export enum VectorStyleMode {
   Both = 'both',
   None = 'none',
   Hidden = 'hidden'
+}
+
+/** Live renderer.type. sourceJSON uses the camelCase names instead. */
+const LIVE_UNIQUE_VALUE = 'unique-value'
+const LIVE_CLASS_BREAKS = 'class-breaks'
+const HEATMAP_RENDERER = 'heatmap'
+const SIMPLE_RENDERER = 'simple'
+
+export function isLiveUniqueValue (type?: string): boolean {
+  return type === LIVE_UNIQUE_VALUE
+}
+
+export function isLiveClassBreaks (type?: string): boolean {
+  return type === LIVE_CLASS_BREAKS
+}
+
+/** A class-breaks, unique-value, or host heatmap surface Audiom can treat as painted. */
+export function isPaintedRenderer (type?: string): boolean {
+  return isLiveClassBreaks(type) || isLiveUniqueValue(type) || type === HEATMAP_RENDERER
 }
 
 const DEFAULT_FILL = '#7bbf75'
@@ -376,7 +402,7 @@ function styleExpression (
 
 function objectIdOf (feature: SymbolFeature, field: string): string | null {
   const attributes = feature.attributes || {}
-  const value = attributes[field] ?? attributes.OBJECTID ?? attributes.objectid
+  const value = attributes[field] ?? attributes[DEFAULT_OBJECT_ID_FIELD] ?? attributes.objectid
   return value == null ? null : String(value)
 }
 
@@ -412,13 +438,14 @@ function paletteIndexFor (
   return ((requested % HEATMAP_RAMPS.length) + HEATMAP_RAMPS.length) % HEATMAP_RAMPS.length
 }
 
+/** Identifiers and shape measures. Not a heatmap statistic. */
+const HEATMAP_ID_FIELDS = new Set(['objectid', 'fid', 'geoid', 'geoid10', 'aland', 'awater'])
+
 /** An identifier or a shape measure is not the heatmap statistic. */
 function isHeatmapMeasure (key: string): boolean {
   if (key === STYLE_FIELD) return false
   const name = key.toLowerCase()
-  if (name === 'objectid' || name === 'fid' || name === 'geoid' || name === 'geoid10') return false
-  if (name.endsWith('id') || name.endsWith('_id')) return false
-  if (name === 'aland' || name === 'awater' || name.includes('shape__')) return false
+  if (HEATMAP_ID_FIELDS.has(name) || name.endsWith('id') || name.endsWith('_id') || name.includes('shape__')) return false
   return true
 }
 
@@ -532,22 +559,16 @@ function geographicFilter (layer: SymbolLayer): boolean {
   return !/level|floor/i.test(expression)
 }
 
-function serviceDrawing (layer: SymbolLayer): { type?: string } | null {
-  const drawing = layer.sourceJSON?.drawingInfo?.renderer
-  return drawing && typeof drawing === 'object' ? drawing : null
-}
-
-function serviceChoropleth (layer: SymbolLayer): boolean {
-  const type = serviceDrawing(layer)?.type
-  return type === 'uniqueValue' || type === 'unique-value' ||
-    type === 'classBreaks' || type === 'class-breaks'
-}
-
 function keepHostThematic (layer: SymbolLayer): boolean {
   const host = (layer.__audiomOriginalRenderer ?? layer.renderer) as { type?: string } | undefined
-  const type = host?.type
-  if (type !== 'unique-value' && type !== 'class-breaks') return false
+  if (!isLiveUniqueValue(host?.type) && !isLiveClassBreaks(host?.type)) return false
   return geographicFilter(layer)
+}
+
+function simpleRenderer (modules: SymbolModules, symbol: unknown): unknown {
+  return modules.SimpleRenderer
+    ? new modules.SimpleRenderer({ symbol })
+    : { type: SIMPLE_RENDERER, symbol }
 }
 
 function liftPublishedScale (layer: SymbolLayer): void {
@@ -582,52 +603,7 @@ function assignUnstyledRenderer (
   if (layer.__audiomOriginalRenderer === undefined) {
     layer.__audiomOriginalRenderer = layer.renderer
   }
-  const renderer = modules.SimpleRenderer
-    ? new modules.SimpleRenderer({ symbol })
-    : { type: 'simple', symbol }
-  layer.renderer = renderer as SymbolLayer['renderer']
-  return true
-}
-
-/**
- * Class breaks on a column the feature tiles do not carry draw nothing.
- * The service drawing does. Prefer a renderer object Audiom saved; otherwise
- * rebuild the published drawing. A plain constructor call drops the symbols.
- */
-function restoreServiceChoropleth (layer: SymbolLayer, modules: SymbolModules): boolean {
-  const drawing = serviceDrawing(layer)
-  if (!drawing) return false
-  const publishedBreaks = drawing.type === 'classBreaks' || drawing.type === 'class-breaks'
-  const ctor = publishedBreaks ? modules.ClassBreaksRenderer : modules.UniqueValueRenderer
-  if (typeof ctor?.fromJSON !== 'function') return false
-  releaseHeldRenderer(layer)
-  layer.renderer = ctor.fromJSON(drawing) as SymbolLayer['renderer']
-  delete layer.__audiomOriginalRenderer
-  return true
-}
-
-/**
- * A filtered heatmap already has a choropleth. Do not cover it, and do not
- * keep a class-breaks paint that blanked it. A geographic filter is drawn
- * at every zoom: the published minScale hides the tracts on a state view.
- */
-export function preserveServiceChoropleth (
-  layer: SymbolLayer | null | undefined,
-  modules?: SymbolModules
-): boolean {
-  if (!layer || (!geographicFilter(layer) && !serviceChoropleth(layer))) return false
-  const current = layer.renderer?.type
-  const held = (layer.__audiomRenderer as { type?: string } | undefined)?.type
-  if (current === 'class-breaks' || held === 'class-breaks') releaseHeldRenderer(layer)
-  if (geographicFilter(layer)) liftPublishedScale(layer)
-  if (current !== 'class-breaks') return true
-  const saved = layer.__audiomOriginalRenderer as { type?: string } | undefined
-  if (saved?.type === 'unique-value' || saved?.type === 'class-breaks') {
-    layer.renderer = saved as SymbolLayer['renderer']
-    delete layer.__audiomOriginalRenderer
-    return true
-  }
-  if (modules) restoreServiceChoropleth(layer, modules)
+  layer.renderer = simpleRenderer(modules, symbol) as SymbolLayer['renderer']
   return true
 }
 
@@ -637,12 +613,6 @@ function restoreHostRenderer (layer: SymbolLayer): void {
   layer.renderer = host as SymbolLayer['renderer']
   delete layer.__audiomOriginalRenderer
 }
-
-const SHORT_CATEGORY_FIELDS = [
-  'ruleType', 'RuleType', 'type', 'Type', 'TYPE', 'category', 'Category',
-  'CATEGORY', 'class', 'Class', 'CLASS', 'fclass', 'amenity', 'Amenity',
-  'landuse', 'Landuse', 'LANDUSE'
-]
 
 const PRESENTATION_NAME_FIELDS = [
   'name', 'Name', 'NAME', 'NAME_LONG', 'title', 'Title', 'TITLE', 'Event', 'ZONE', 'Zone'
@@ -665,7 +635,7 @@ function shortCategoryField (
   for (const field of fields) {
     if (field === layer.displayField) continue
     const value = textOf(attributes[field])
-    if (!value || value.length > 40 || /\s/.test(value)) continue
+    if (!value || value.length > MAX_CATEGORY_LENGTH || /\s/.test(value)) continue
     return { field, value }
   }
   return null
@@ -745,14 +715,13 @@ function paintPresentation (
   visualStyle: string,
   catalog?: PresentationCatalog
 ): boolean {
-  const paintMode = mode
   const kind: AppearanceGeometry = geometryKind(layer.geometryType)
   const rows = features.map((feature) => {
     const source = presentationProperties(feature.attributes || {}, layer)
     return {
       source,
       appearance: resolveVectorAppearance(source.properties, visualStyle, kind),
-      id: objectIdOf(feature, layer.objectIdField || 'OBJECTID')
+      id: objectIdOf(feature, objectIdFieldOf(layer))
     }
   })
   const fallback = resolveVectorAppearance(
@@ -760,7 +729,7 @@ function paintPresentation (
     visualStyle,
     kind
   )
-  const defaultSymbol = symbolFor(modules, layer.geometryType, fallback, paintMode)
+  const defaultSymbol = symbolFor(modules, layer.geometryType, fallback, mode)
   const sampled = rows.length && rows.every((row) => row.source.field && row.source.field === rows[0].source.field && row.source.value)
     ? rows[0].source.field
     : undefined
@@ -783,7 +752,7 @@ function paintPresentation (
       const key = styleKey(attributes)
       let symbol = symbols.get(key)
       if (!symbol) {
-        symbol = symbolFor(modules, layer.geometryType, attributes, paintMode)
+        symbol = symbolFor(modules, layer.geometryType, attributes, mode)
         if (symbol) symbols.set(key, symbol)
       }
       return { value, symbol }
@@ -798,10 +767,9 @@ function paintPresentation (
   }
   const keys = new Set(rows.map((row) => styleKey(row.appearance)))
   if (keys.size <= 1) {
-    const symbol = symbolFor(modules, layer.geometryType, rows[0]?.appearance || fallback, paintMode)
+    const symbol = symbolFor(modules, layer.geometryType, rows[0]?.appearance || fallback, mode)
     if (!symbol) return false
-    const Renderer = modules.SimpleRenderer
-    return assignRenderer(layer, Renderer ? new Renderer({ symbol }) : { type: 'simple', symbol })
+    return assignRenderer(layer, simpleRenderer(modules, symbol))
   }
   const groups = new Map<string, Record<string, unknown>>()
   const pairs: Array<{ id: string, key: string }> = []
@@ -813,15 +781,14 @@ function paintPresentation (
   }
   const uniqueValueInfos = [...groups.entries()].map(([value, attributes]) => ({
     value,
-    symbol: symbolFor(modules, layer.geometryType, attributes, paintMode)
+    symbol: symbolFor(modules, layer.geometryType, attributes, mode)
   })).filter((info) => info.symbol != null)
   if (!uniqueValueInfos.length || !pairs.length || !defaultSymbol) {
     if (!defaultSymbol) return false
-    const Renderer = modules.SimpleRenderer
-    return assignRenderer(layer, Renderer ? new Renderer({ symbol: defaultSymbol }) : { type: 'simple', symbol: defaultSymbol })
+    return assignRenderer(layer, simpleRenderer(modules, defaultSymbol))
   }
   return assignRenderer(layer, new modules.UniqueValueRenderer({
-    valueExpression: styleExpression(layer.objectIdField || 'OBJECTID', pairs),
+    valueExpression: styleExpression(objectIdFieldOf(layer), pairs),
     uniqueValueInfos,
     defaultSymbol
   }))
@@ -865,7 +832,7 @@ export function applyAudiomSymbols (
   // A host heatmap renderer already draws the surface. Replacing it with
   // polygon fills would erase that draw.
   const current = layer.renderer
-  if (current?.type === 'heatmap' && layer.__audiomOriginalRenderer === undefined) return false
+  if (current?.type === HEATMAP_RENDERER && layer.__audiomOriginalRenderer === undefined) return false
   // Style keys win, including indoor and travel. A rules file stamps them
   // before this paint. With nothing stamped, the embed's category look is
   // painted below.
@@ -886,12 +853,12 @@ export function applyAudiomSymbols (
   // feature must not cover those holes. A naming-only rules file must not
   // block the heatmap choropleth. Hawaii must take this path too: the host
   // unique-value fill has no pattern, which is not the weather-map paint.
-  if (!styled.length && type !== 'heatmap' && keepHostThematic(layer)) {
+  if (!styled.length && type !== HEATMAP_RENDERER && keepHostThematic(layer)) {
     restoreHostRenderer(layer)
     return false
   }
-  if (!styled.length && rulesApplied && type !== 'heatmap') return false
-  if (!styled.length && type && type !== 'heatmap') {
+  if (!styled.length && rulesApplied && type !== HEATMAP_RENDERER) return false
+  if (!styled.length && type && type !== HEATMAP_RENDERER) {
     // The legend chooses colors, patterns, or both. An indoor floor plan
     // still drops patterns on a rules paint, but an unstyled layer keeps
     // the pair the embed draws for each category.
@@ -915,8 +882,8 @@ export function applyAudiomSymbols (
     // picture-fill renderer is assigned, the same way a Name field is already
     // on the weather zones.
     const requested = layer.outFields
-    if (!requested || (!requested.includes('*') && !requested.includes(paint.field))) {
-      layer.outFields = ['*']
+    if (!requested || (!requested.includes(ALL_FIELDS) && !requested.includes(paint.field))) {
+      layer.outFields = [ALL_FIELDS]
       layer.refresh?.()
     }
     if (geographicFilter(layer)) liftPublishedScale(layer)
@@ -926,7 +893,7 @@ export function applyAudiomSymbols (
   if (layer.__audiomOriginalRenderer === undefined) {
     layer.__audiomOriginalRenderer = layer.renderer
   }
-  const idField = layer.objectIdField || 'OBJECTID'
+  const idField = objectIdFieldOf(layer)
   const groups = new Map<string, Record<string, unknown>>()
   const pairs: Array<{ id: string, key: string }> = []
   for (const feature of features) {

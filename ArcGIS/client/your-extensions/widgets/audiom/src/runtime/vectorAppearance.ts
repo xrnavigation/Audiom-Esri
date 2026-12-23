@@ -3,6 +3,11 @@
  * Kept in step with Audiom-Front-End/src/components/TravelMap/utils/vectorAppearance.ts.
  * The widget cannot import that file: Experience Builder compiles this folder.
  */
+/** Empty means the outdoor palette. Indoor and geology are named. */
+export const VISUAL_STYLE_OUTDOOR = ''
+export const VISUAL_STYLE_INDOOR = 'indoor'
+export const VISUAL_STYLE_GEOLOGY = 'geology'
+
 const PALETTES = {
   indoor: ['#6d28d9', '#0072b2', '#f0c419', '#009e73', '#cc3e78', '#56b4e9', '#d55e00', '#374151'],
   outdoor: ['#008450', '#0072b2', '#e6ab02', '#6d28d9', '#c44569', '#56b4e9', '#d55e00', '#4d4d4d'],
@@ -100,9 +105,9 @@ export function resolveVectorAppearance (
   geometryType?: AppearanceGeometry
 ): { fill: string, stroke?: string, 'fill-pattern': string } {
   const category = resolveVisualCategory(properties)
-  const palette = visualStyle === 'indoor'
+  const palette = visualStyle === VISUAL_STYLE_INDOOR
     ? PALETTES.indoor
-    : visualStyle === 'geology'
+    : visualStyle === VISUAL_STYLE_GEOLOGY
       ? PALETTES.geology
       : PALETTES.outdoor
   const isLine = geometryType === 'LineString' || geometryType === 'MultiLineString'

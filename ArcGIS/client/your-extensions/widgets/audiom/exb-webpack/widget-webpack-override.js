@@ -121,20 +121,25 @@ function widgetBundle(outputPath) {
   return path.join(outputPath, 'widgets', 'audiom', 'dist', 'runtime', 'widget.js')
 }
 
+/** A real widget bundle is several megabytes. A missing-module stub is not. */
+const MIN_LOADABLE_BUNDLE_BYTES = 5 * 1024 * 1024
+const BUNDLE_SCAN_CHUNK_BYTES = 256 * 1024
+const MISSING_RUNTIME = "Cannot find module '@xrnavigation/audiom-runtime"
+
 /** A compile that could not see the runtime must not replace the working widget. */
 function bundleIsLoadable(file) {
   if (!fs.existsSync(file)) return false
   const stat = fs.statSync(file)
-  if (stat.size < 5 * 1024 * 1024) return false
+  if (stat.size < MIN_LOADABLE_BUNDLE_BYTES) return false
   const fd = fs.openSync(file, 'r')
   try {
-    const chunk = Buffer.alloc(256 * 1024)
+    const chunk = Buffer.alloc(BUNDLE_SCAN_CHUNK_BYTES)
     let offset = 0
     while (offset < stat.size) {
       const read = fs.readSync(fd, chunk, 0, chunk.length, offset)
       if (read <= 0) break
       const text = chunk.toString('utf8', 0, read)
-      if (text.includes('webpackMissingModule') || text.includes("Cannot find module '@xrnavigation/audiom-runtime")) {
+      if (text.includes('webpackMissingModule') || text.includes(MISSING_RUNTIME)) {
         return false
       }
       offset += read

@@ -27,11 +27,13 @@ import { MapControls, type MapControlLabels, type MapControlView } from './mapCo
 import defaultMessages from './translations/default'
 import { esriLayerSourceId, esriLayersOf, guardFloorClicks, onEsriLayerChange, setEsriFloor, setEsriLayerVisible, type EsriFloorView } from './esriLayerSync'
 import {
+  AUDIOM_AVATAR_LAYER_ID,
   AUDIOM_COMPASS_RADIUS,
   AUDIOM_COMPASS_SIZE,
   AUDIOM_MAP_ELEMENT_ID,
   AUDIOM_NAVY
 } from './chrome'
+import { isTileLayerType } from '../utils/mapEnums'
 import {
   avatarScreenPoint,
   destroyMapSurface,
@@ -937,7 +939,9 @@ function publishWhenViewSettled (
   }
 }
 
-/** True when settings hold a place, not the unset 0,0 default. */
+/** A slow service may still finish. Waiting is not a failed snapshot. */
+const LAYER_LOAD_WAIT_MS = 20000
+
 /** Let a slow feature service finish before a second snapshot. A timeout is not a failure. */
 async function waitForOperationalLayers (map: {
   allLayers?: { forEach: (fn: (layer: unknown) => void) => void }
@@ -945,16 +949,17 @@ async function waitForOperationalLayers (map: {
   const pending: Array<Promise<unknown>> = []
   map.allLayers?.forEach((layer) => {
     const item = layer as { when?: () => Promise<unknown>, type?: string, id?: string }
-    if (item.id === 'audiom-avatar' || item.type === 'tile' || item.type === 'vector-tile') return
+    if (item.id === AUDIOM_AVATAR_LAYER_ID || isTileLayerType(item.type)) return
     if (typeof item.when !== 'function') return
     pending.push(Promise.race([
       item.when(),
-      new Promise((resolve) => { setTimeout(resolve, 20000) })
+      new Promise((resolve) => { setTimeout(resolve, LAYER_LOAD_WAIT_MS) })
     ]))
   })
   await Promise.all(pending)
 }
 
+/** True when settings hold a place, not the unset 0,0 default. */
 function hasMapCenter (longitude?: number, latitude?: number): boolean {
   if (longitude == null || latitude == null) return false
   if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) return false

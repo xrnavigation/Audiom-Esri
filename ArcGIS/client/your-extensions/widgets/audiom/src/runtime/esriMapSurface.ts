@@ -1,6 +1,8 @@
 import { loadArcGISJSAPIModules } from 'jimu-core'
 import { AUDIOM_AVATAR_LAYER_ID, AUDIOM_COMPASS_RADIUS } from './chrome'
-import { DISPLAY_NAME_FIELDS, isPlaceName, placeName, plainAttributes, queryFields } from './featureFields'
+import { ALL_FEATURES_WHERE, DISPLAY_NAME_FIELDS, isPlaceName, objectIdFieldOf, placeName, plainAttributes, queryFields } from './featureFields'
+import { isPaintedRenderer } from './audiomSymbols'
+import { Wkid } from './spatialReference'
 import type { ReportedAvatar } from './reportedAvatar'
 
 export interface MapSurfaceOptions {
@@ -461,8 +463,7 @@ export function graphicIsRendered (graphic: MapHitGraphic | null | undefined): b
   const layer = graphic.layer
   if (!layer) return false
   if (layer.__audiomOriginalRenderer !== undefined) return true
-  const type = layer.renderer?.type
-  return type === 'class-breaks' || type === 'unique-value' || type === 'heatmap'
+  return isPaintedRenderer(layer.renderer?.type)
 }
 
 /** Topmost non-avatar graphic that Audiom painted. Null on the visual base. */
@@ -614,6 +615,9 @@ export async function featureDetails (graphic: MapHitGraphic | null | undefined)
   return { name: graphicName({ ...graphic, attributes: attributes ?? undefined }), attributes }
 }
 
+/** One page of features under a click. Enough to name the layers, not a download. */
+const NAMES_AT_POINT_LIMIT = 8
+
 /** Fields a place name is read from. Only columns this layer publishes. */
 function nameFields (layer?: MapHitGraphic['layer']): string[] {
   return queryFields(layer, 'names')
@@ -636,7 +640,7 @@ function ringArea (rings: number[][][] | undefined): number {
 
 function isDataLayer (layer: NonNullable<MapHitGraphic['layer']>): boolean {
   if (layer.visible === false || layer.listMode === 'hide' || layer.isBasemap) return false
-  if (layer.id === 'audiom-avatar') return false
+  if (layer.id === AUDIOM_AVATAR_LAYER_ID) return false
   if (layer.type && layer.type !== 'feature') return false
   return typeof layer.queryFeatures === 'function' && typeof layer.createQuery === 'function'
 }
@@ -661,18 +665,18 @@ export async function namesAtPoint (
     try {
       const query = layer.createQuery?.()
       if (!query || typeof layer.queryFeatures !== 'function') continue
-      if (!query.where) query.where = '1=1'
+      if (!query.where) query.where = ALL_FEATURES_WHERE
       query.geometry = {
         type: 'point',
         x: longitude,
         y: latitude,
-        spatialReference: { wkid: 4326 }
+        spatialReference: { wkid: Wkid.Wgs84 }
       }
       query.spatialRelationship = 'intersects'
       query.outFields = nameFields(layer)
       query.returnGeometry = true
-      query.outSpatialReference = { wkid: 4326 }
-      query.num = 8
+      query.outSpatialReference = { wkid: Wkid.Wgs84 }
+      query.num = NAMES_AT_POINT_LIMIT
       let result: { features?: Array<{ attributes?: Record<string, unknown>, geometry?: { rings?: number[][][] } }> } | undefined
       try {
         result = await layer.queryFeatures(query)
@@ -687,7 +691,7 @@ export async function namesAtPoint (
       for (const feature of result?.features || []) {
         const attributes = plainAttributes(feature.attributes)
         let name = placeName(attributes, layer)
-        if (!name && attributes[layer.objectIdField || 'OBJECTID'] != null) {
+        if (!name && attributes[objectIdFieldOf(layer)] != null) {
           const details = await featureDetails({ attributes, layer })
           name = details.name
         }

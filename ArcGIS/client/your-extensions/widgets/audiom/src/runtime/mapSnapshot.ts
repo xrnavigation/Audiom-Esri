@@ -1,7 +1,8 @@
 import type { HostRecord, SourceSnapshot } from '@xrnavigation/audiom-runtime/contract'
 import { MapType } from '@xrnavigation/audiom-embedder/dist/AudiomSource'
 import { isDataSourceLayerType, isRasterLayerType } from '../utils/mapEnums'
-import { DISPLAY_NAME_FIELDS, placeName, plainAttributes, queryFields } from './featureFields'
+import { ALL_FEATURES_WHERE, ALL_FIELDS, CATEGORY_FIELDS, DEFAULT_OBJECT_ID_FIELD, DISPLAY_NAME_FIELDS, MAX_CATEGORY_LENGTH, objectIdFieldOf, placeName, plainAttributes, queryFields } from './featureFields'
+import { AUDIOM_AVATAR_LAYER_ID } from './chrome'
 import { graphicName, loadMapModules } from './esriMapSurface'
 import { applyConfiguredRules, rulesUrlForLayer } from './rulesStyle'
 import { isWebMercatorWkid, webMercatorToLonLat, Wkid } from './spatialReference'
@@ -73,6 +74,10 @@ export function snapshotRecords (snapshot: SourceSnapshot): HostRecord[] {
 
 /** Same fallback as Audiom-Front-End esriLayerSync. A mismatch misses the eye toggle. */
 export const FALLBACK_LAYER_SOURCE_ID = 'layer'
+
+export function layerSourceId (layer?: { id?: string, title?: string } | null): string {
+  return layer?.id || layer?.title || FALLBACK_LAYER_SOURCE_ID
+}
 
 export interface SnapshotFeature {
   attributes?: Record<string, unknown>
@@ -225,11 +230,18 @@ const WIDE_SPAN_DEGREES = 2
 const LOCAL_FILTERED_CAP = 2000
 /** Steps kept around the avatar so the next step is already named. */
 const NEIGHBORHOOD_STEPS = 8
+/** Mean Earth radius. Used only to place one grid step. */
+const EARTH_RADIUS_METERS = 6371000
+const METERS_PER_DEGREE = 111320
+/** Pages of polygons under the indicator. A county can sit under many warnings. */
+const INDICATOR_PAGE = 50
+const INDICATOR_PAGE_CAP = 500
+/** Object ids asked for when a page omitted the spoken column. */
+const NAME_LOOKUP_CAP = 200
 /** Floor so a 1 m step still contains the polygon underfoot. */
 const NEIGHBORHOOD_MIN_METERS = 2000
 /** Safety stop for one neighborhood. Not a reason to download the layer. */
 const NEIGHBORHOOD_FEATURE_CAP = 400
-const METERS_PER_DEGREE = 111320
 const LAYER_LOAD_TIMEOUT = 'Audiom layer load timed out'
 
 const STEP_OFFSET: Record<string, number> = {
@@ -292,7 +304,7 @@ export function stepTarget (
   const bearing = ((origin.heading ?? 0) + offset) * Math.PI / 180
   const lat1 = origin.latitude * Math.PI / 180
   const lon1 = origin.longitude * Math.PI / 180
-  const angular = meters / 6371000
+  const angular = meters / EARTH_RADIUS_METERS
   const lat2 = Math.asin(
     Math.sin(lat1) * Math.cos(angular) + Math.cos(lat1) * Math.sin(angular) * Math.cos(bearing)
   )
@@ -346,7 +358,7 @@ export function snapshotFromMapView (
     // Data Sources lists Source Configurations. The indoor service folder
     // ("ArcGIS Indoors Sample Data WFL1") is on the map and is not one.
     if (configured.length && !hint) return
-    const sourceId = layer.id || layer.title || FALLBACK_LAYER_SOURCE_ID
+    const sourceId = layerSourceId(layer)
     const supported = hint
       ? hint.enabled !== false
       : !isRasterLayer(layer) && (
@@ -410,7 +422,7 @@ export function hitRecord (
   feature: SnapshotFeature,
   mapTypes?: readonly SnapshotMapTypeHint[]
 ): HostRecord {
-  const sourceId = layer.id || layer.title || FALLBACK_LAYER_SOURCE_ID
+  const sourceId = layerSourceId(layer)
   const hasRules = Boolean(rulesUrlForLayer(layer, mapTypes))
   return { ...recordFields(dataSourceId, sourceId, layer, feature, hasRules), geometry: null }
 }
@@ -722,7 +734,7 @@ function isGroupLayer (layer: SnapshotLayer): boolean {
 
 /** The avatar marker, basemap tiles, rasters, and service folders are not data sources. */
 function isInternalLayer (layer: SnapshotLayer): boolean {
-  if (layer.id === 'audiom-avatar' || layer.listMode === 'hide') return true
+  if (layer.id === AUDIOM_AVATAR_LAYER_ID || layer.listMode === 'hide') return true
   if (layer.isBasemap) return true
   if (isGroupLayer(layer)) return true
   return isRasterLayer(layer)
@@ -920,7 +932,7 @@ async function queryLayerFeatures (
     // Every published column, never a guessed one. Event on a Name layer
     // rejects the query, and the step then has nothing to say.
     query.outFields = queryFields(layer, 'all')
-    query.where = indoor ? '1=1' : (query.where || '1=1')
+    query.where = indoor ? ALL_FEATURES_WHERE : (query.where || ALL_FEATURES_WHERE)
     // Audiom stores longitude and latitude. A web map in Web Mercator
     // otherwise returns meters, which the ENU projection rejects.
     query.outSpatialReference = { wkid: Wkid.Wgs84 }
@@ -1018,7 +1030,7 @@ async function countServiceFeatures (layer: SnapshotLayer): Promise<number | und
   if (typeof layer.queryFeatureCount !== 'function' || typeof layer.createQuery !== 'function') return undefined
   try {
     const query = layer.createQuery()
-    if (!query.where) query.where = '1=1'
+    if (!query.where) query.where = ALL_FEATURES_WHERE
     query.geometry = null
     query.spatialRelationship = undefined
     query.returnGeometry = false
@@ -1040,7 +1052,7 @@ async function featuresAtIndicator (
   if (!indicator || typeof layer.createQuery !== 'function' || typeof layer.queryFeatures !== 'function') return []
   try {
     const query = layer.createQuery()
-    if (!query.where) query.where = '1=1'
+    if (!query.where) query.where = ALL_FEATURES_WHERE
     query.returnGeometry = true
     query.outFields = nameOutFields(layer)
     query.geometry = {
@@ -1055,14 +1067,13 @@ async function featuresAtIndicator (
     // A county with no weather is still a place, and a state is under that.
     const features: SnapshotFeature[] = []
     let start = 0
-    const page = 50
     for (;;) {
       query.start = start
-      query.num = page
+      query.num = INDICATOR_PAGE
       const result = await layer.queryFeatures(query)
       const batch = result?.features || []
       features.push(...batch)
-      if (!batch.length || (!result?.exceededTransferLimit && batch.length < page) || start > 500) break
+      if (!batch.length || (!result?.exceededTransferLimit && batch.length < INDICATOR_PAGE) || start > INDICATOR_PAGE_CAP) break
       start += batch.length
     }
     return features
@@ -1130,8 +1141,8 @@ function coverageRing (extent: GeographicExtent): NonNullable<SnapshotFeature['g
 
 /** The display field, and only columns this layer publishes. */
 function nameOutFields (layer: SnapshotLayer): string[] {
-  const fields = queryFields(layer, 'names').filter((field) => field !== '*')
-  return fields.length ? fields : ['*']
+  const fields = queryFields(layer, 'names').filter((field) => field !== ALL_FIELDS)
+  return fields.length ? fields : [ALL_FIELDS]
 }
 
 /**
@@ -1140,7 +1151,7 @@ function nameOutFields (layer: SnapshotLayer): string[] {
  */
 async function fillPlaceNames (layer: SnapshotLayer, features: SnapshotFeature[]): Promise<void> {
   if (typeof layer.queryFeatures !== 'function') return
-  const oidField = layer.objectIdField || 'OBJECTID'
+  const oidField = objectIdFieldOf(layer)
   const missing = features.filter((feature) => !placeName(plainAttributes(feature.attributes), layer))
   const ids = missing
     .map((feature) => plainAttributes(feature.attributes)[oidField])
@@ -1148,7 +1159,7 @@ async function fillPlaceNames (layer: SnapshotLayer, features: SnapshotFeature[]
   if (!ids.length) return
   try {
     const result = await layer.queryFeatures({
-      objectIds: ids.slice(0, 200),
+      objectIds: ids.slice(0, NAME_LOOKUP_CAP),
       outFields: nameOutFields(layer),
       returnGeometry: false
     })
@@ -1614,7 +1625,7 @@ async function attachFieldExtents (
   if (!fields.length) return
   try {
     const query = layer.createQuery()
-    if (!query.where) query.where = '1=1'
+    if (!query.where) query.where = ALL_FEATURES_WHERE
     query.returnGeometry = false
     query.outStatistics = fields.flatMap((field) => [
       { onStatisticField: field, outStatisticFieldName: `${field}__min`, statisticType: 'min' },
@@ -1642,7 +1653,7 @@ function numericFields (features: SnapshotFeature[]): string[] {
   const names = new Set<string>()
   for (const feature of features) {
     for (const [key, value] of Object.entries(feature.attributes || {})) {
-      if (key === 'OBJECTID' || key === 'objectid' || key === 'FID' || key === 'fid') continue
+      if (key === DEFAULT_OBJECT_ID_FIELD || key === 'objectid' || key === 'FID' || key === 'fid') continue
       const numeric = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN
       if (Number.isFinite(numeric)) names.add(key)
     }
@@ -1751,13 +1762,6 @@ function recordsFallbackId (feature: SnapshotFeature): string {
 
 const NAME_FIELDS = DISPLAY_NAME_FIELDS
 
-/** Columns a plain layer uses for the kind of place, not its spoken title. */
-const CATEGORY_FIELDS = [
-  'ruleType', 'RuleType', 'type', 'Type', 'TYPE', 'category', 'Category',
-  'CATEGORY', 'class', 'Class', 'CLASS', 'fclass', 'amenity', 'Amenity',
-  'landuse', 'Landuse', 'LANDUSE'
-]
-
 /** First human-readable attribute. Does not invent a name from the object id. */
 function featureLabel (
   attributes: Record<string, unknown>,
@@ -1786,14 +1790,13 @@ function featureCategory (
     const value = attributes[field]
     if (typeof value !== 'string') continue
     const category = value.trim()
-    if (!category || category.length > 40 || /\s/.test(category)) continue
+    if (!category || category.length > MAX_CATEGORY_LENGTH || /\s/.test(category)) continue
     return category
   }
   return null
 }
 
 type StyleValue = string | number | boolean | null
-
 const STYLE_KEYS = [
   'fill', 'stroke', 'stroke-width', 'fill-pattern', 'fill-opacity',
   'stroke-opacity', 'stroke-dasharray'

@@ -12,10 +12,13 @@ import {
 import { labelStyle } from '@xrnavigation/audiom-runtime/labels'
 import { AUDIOM_LABEL_LAYER_ID, labelsForFeatures, labelSymbolPaint, queriedLabelsMatchLevel, thinLabels, type LabelFeature, type LabelGraphicSpec, type ScreenLabel } from './audiomLabels'
 import { applyAudiomLabels, applyAudiomSymbols, holdAudiomRenderer, paintSignature, presentationField, rememberAudiomRenderer, restoreAudiomLabels, restoreAudiomSymbols, VectorStyleMode, type LabelLayer, type PresentationCatalog, type SymbolLayer, type SymbolModules } from './audiomSymbols'
-import { FALLBACK_LAYER_SOURCE_ID, hitRecord, type CatalogSource, type MapSnapshot, type SnapshotLayer, type SnapshotMapTypeHint, type SnapshotMapView } from './mapSnapshot'
+import { FALLBACK_LAYER_SOURCE_ID, hitRecord, layerSourceId, type CatalogSource, type MapSnapshot, type SnapshotLayer, type SnapshotMapTypeHint, type SnapshotMapView } from './mapSnapshot'
 import { AUDIOM_AVATAR_LAYER_ID } from './chrome'
 import { namesAtPoint, showAvatar, type FeatureClickPoint, type MountedMapSurface } from './esriMapSurface'
 import { lonLatToWebMercator, Wkid } from './spatialReference'
+import { isTileLayerType } from '../utils/mapEnums'
+import { ALL_FEATURES_WHERE, isLegendRecordId, legendRecordId } from './featureFields'
+import { VISUAL_STYLE_OUTDOOR } from './vectorAppearance'
 import { loadRulesFile } from './rulesStyle'
 import type { ReportedAvatar } from './reportedAvatar'
 import { RUNTIME_LOCALES, RUNTIME_TRANSLATIONS, runtimeLocale } from './runtimeLocales'
@@ -491,7 +494,7 @@ function reverseOperationalDrawOrder (jimuMapView: SnapshotMapView | undefined):
   layers.forEach((layer) => {
     if (!layer?.id) return
     if (layer.id === AUDIOM_AVATAR_LAYER_ID || layer.id === AUDIOM_LABEL_LAYER_ID) return
-    if (layer.type === 'tile' || layer.type === 'vector-tile' || layer.type === 'web-tile') return
+    if (isTileLayerType(layer.type)) return
     operational.push(layer)
   })
   if (operational.length < 2) return
@@ -543,8 +546,8 @@ export async function paintAudiomStyles (
   const queried = snapshot.queriedLayers || []
   const specs: LabelGraphicSpec[] = []
   layers.forEach((layer) => {
-    const sourceId = layer.id || layer.title || FALLBACK_LAYER_SOURCE_ID
-    const match = queried.find((item) => (item.id || item.title || FALLBACK_LAYER_SOURCE_ID) === sourceId)
+    const sourceId = layerSourceId(layer)
+    const match = queried.find((item) => layerSourceId(item) === sourceId)
     const title = (match?.title || layer.title || '').trim().toLowerCase()
     // Sites is "Esri Redlands Main Campus". That web-map title is not a room.
     const catalog = Boolean(match?.floorCatalog) ||
@@ -567,7 +570,7 @@ export async function paintAudiomStyles (
     const visibleIds = new Set<string>()
     layers.forEach((layer) => {
       if (layer.visible === false) return
-      visibleIds.add(layer.id || layer.title || FALLBACK_LAYER_SOURCE_ID)
+      visibleIds.add(layerSourceId(layer))
     })
     const visibleRecords = snapshot.sources
       .filter((source) => visibleIds.has(source.id))
@@ -630,12 +633,10 @@ export async function paintAudiomStyles (
   const paintableLayers: SymbolLayer[] = []
   layers.forEach((layer) => paintableLayers.push(layer as SymbolLayer))
   await Promise.all(paintableLayers.map(async (layer) => {
-    const sourceId = layer.id || layer.title || FALLBACK_LAYER_SOURCE_ID
-    const match = queried.find((item) => (item.id || item.title || FALLBACK_LAYER_SOURCE_ID) === sourceId)
+    const sourceId = layerSourceId(layer)
+    const match = queried.find((item) => layerSourceId(item) === sourceId)
     if (layer.visible === false || !match?.features?.length) return
-    const source = snapshot.sources.find((item) =>
-      item.id === sourceId || item.id === layer.id || item.name === layer.title
-    )
+    const source = sourceForLayer(snapshot, layer, sourceId)
     const layerType = source?.mapType || mapType
     if (layerType === 'heatmap' || match.rulesRef) return
     const sample = match.features[0]?.attributes || {}
@@ -659,8 +660,8 @@ export async function paintAudiomStyles (
     catalogs.set(sourceId, { field, values })
   }))
   layers.forEach((layer) => {
-    const sourceId = layer.id || layer.title || FALLBACK_LAYER_SOURCE_ID
-    const match = queried.find((item) => (item.id || item.title || FALLBACK_LAYER_SOURCE_ID) === sourceId)
+    const sourceId = layerSourceId(layer)
+    const match = queried.find((item) => layerSourceId(item) === sourceId)
     const matched = match as (SnapshotLayer & { features?: Array<{ attributes?: Record<string, unknown> }> }) | undefined
     const features = matched?.features
     if (!features?.length) return
@@ -669,9 +670,7 @@ export async function paintAudiomStyles (
       paintable.objectIdField = matched.objectIdField
     }
     const extents = (matched as { fieldExtents?: Record<string, { min: number, max: number }> } | undefined)?.fieldExtents
-    const source = snapshot.sources.find((item) =>
-      item.id === sourceId || item.id === layer.id || item.name === layer.title
-    )
+    const source = sourceForLayer(snapshot, layer, sourceId)
     const layerType = source?.mapType || mapType
     const rulesApplied = Boolean(matched?.rulesRef)
     const catalog = catalogs.get(sourceId) || paintable.__audiomPresentationCatalog
@@ -680,7 +679,7 @@ export async function paintAudiomStyles (
       holdAudiomRenderer(paintable)
     } else if (applyAudiomSymbols(
       paintable, modules, features, mode, field, extents, paletteIndex, layerType, rulesApplied,
-      '', catalog
+      VISUAL_STYLE_OUTDOOR, catalog
     )) {
       rememberAudiomRenderer(paintable, signature)
     }
@@ -708,23 +707,35 @@ interface DistinctLayer {
   }>
 }
 
+const DISTINCT_PAGE = 2000
+const DISTINCT_ROW_CAP = 20000
+
+function sourceForLayer (
+  snapshot: MapSnapshot,
+  layer: { id?: string, title?: string },
+  sourceId: string
+): CatalogSource | undefined {
+  return snapshot.sources.find((item) =>
+    item.id === sourceId || item.id === layer.id || item.name === layer.title
+  )
+}
+
 /** Every value of the column the embed colors, not only the neighborhood page. */
 async function distinctFieldValues (layer: SymbolLayer, field: string): Promise<string[]> {
   const queryable = layer as DistinctLayer
   if (typeof queryable.queryFeatures !== 'function' || typeof queryable.createQuery !== 'function') return []
   const values = new Set<string>()
   let start = 0
-  const page = 2000
   try {
     for (;;) {
       const query = queryable.createQuery()
-      query.where = queryable.definitionExpression || query.where || '1=1'
+      query.where = queryable.definitionExpression || query.where || ALL_FEATURES_WHERE
       query.outFields = [field]
       query.returnGeometry = false
       query.returnDistinctValues = false
       query.start = start
       query.resultOffset = start
-      query.num = page
+      query.num = DISTINCT_PAGE
       const result = await queryable.queryFeatures(query)
       const features = result.features || []
       const before = values.size
@@ -735,8 +746,8 @@ async function distinctFieldValues (layer: SymbolLayer, field: string): Promise<
       if (
         !features.length ||
         values.size === before ||
-        (!result.exceededTransferLimit && features.length < page) ||
-        start > 20000
+        (!result.exceededTransferLimit && features.length < DISTINCT_PAGE) ||
+        start > DISTINCT_ROW_CAP
       ) break
       start += features.length
     }
@@ -753,7 +764,7 @@ function rememberLegendNames (
   catalog: PresentationCatalog | undefined
 ): void {
   if (!source?.records || !catalog?.values.length) return
-  if (source.records.some((record) => record.key.recordId.startsWith('legend:'))) return
+  if (source.records.some((record) => isLegendRecordId(record.key.recordId))) return
   const dataSourceId = source.records[0]?.key.mainDataSourceId || source.id || FALLBACK_LAYER_SOURCE_ID
   const backing = source.id || FALLBACK_LAYER_SOURCE_ID
   for (const value of catalog.values) {
@@ -761,7 +772,7 @@ function rememberLegendNames (
       key: {
         mainDataSourceId: dataSourceId,
         backingLayerId: backing,
-        recordId: `legend:${value}`
+        recordId: legendRecordId(value)
       },
       attributes: { name: value },
       geometry: null
