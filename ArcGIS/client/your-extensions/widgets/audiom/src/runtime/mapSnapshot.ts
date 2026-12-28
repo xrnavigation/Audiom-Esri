@@ -910,6 +910,9 @@ async function queryLayerFeatures (
     // projection. A floor-filtered queryFeatures can return none while the
     // count is 239. The count does not clear a geographic filter, so it does
     // not reload national tiles.
+    // Read the clause before a floor layer clears it. State = 'Hawaii' is an
+    // extract. An empty where is not, and neither are the 59 state outlines.
+    const filteredExtract = hasExtractFilter(layer)
     copy.serviceFeatureCount = await countServiceFeatures(layer)
     const filteredCount = copy.serviceFeatureCount || 0
     const geographic = await layerGeographicExtent(layer)
@@ -920,10 +923,13 @@ async function queryLayerFeatures (
     // the continent. Camera extent never chooses those features.
     // A filtered count at or under LOCAL_FILTERED_CAP is still the whole
     // map. Hawaii spans more than two degrees, and treating that as a wide
-    // extract published the service total with no tract records.
+    // extract published the service total with no tract records. An
+    // unfiltered outline does not use that cap: one state is already about
+    // 2 MB, so it stays the neighborhood piece under the indicator.
+    const localCap = wide ? (filteredExtract ? LOCAL_FILTERED_CAP : 0) : HEATMAP_FEATURE_CAP
     const pageWhole = indoor
       ? filteredCount <= INDOOR_FEATURE_CAP
-      : filteredCount > 0 && filteredCount <= (wide ? LOCAL_FILTERED_CAP : HEATMAP_FEATURE_CAP)
+      : filteredCount > 0 && filteredCount <= localCap
     const neighborhood = !pageWhole && (wide || filteredCount > (indoor ? INDOOR_FEATURE_CAP : HEATMAP_FEATURE_CAP))
       ? speechNeighborhood(indicator, stepMeters, viewExtent)
       : undefined
@@ -973,7 +979,9 @@ async function queryLayerFeatures (
           : undefined
     )
     // The tract under the indicator must be in the snapshot or the step says Empty Space.
-    const standing = await featuresAtIndicator(layer, indicator)
+    // A whole filtered page already contains it. A second point query would
+    // look like the layer was not paged whole.
+    const standing = pageWhole ? [] : await featuresAtIndicator(layer, indicator)
     const standingKeys = new Set(standing.map(featureKey))
     let placed = await geographicFeatures(layer, mergeFeatures(page, standing))
     // Projection can drop a state outline. The point query already said it is
@@ -1021,6 +1029,23 @@ async function placesUnderIndicator (
   } catch {
     return []
   }
+}
+
+/** A census clause such as State = 'Hawaii'. Not 1=1, and not a layer with no where. */
+function hasExtractFilter (layer: SnapshotLayer): boolean {
+  if (isExtractWhere(layer.definitionExpression)) return true
+  if (typeof layer.createQuery !== 'function') return false
+  try {
+    return isExtractWhere(layer.createQuery().where)
+  } catch {
+    return false
+  }
+}
+
+function isExtractWhere (where: unknown): boolean {
+  if (typeof where !== 'string') return false
+  const text = where.trim()
+  return text !== '' && text !== '1=1' && text !== ALL_FEATURES_WHERE
 }
 
 /** Whole-layer count. A cleared floor clause counts the building. A census
