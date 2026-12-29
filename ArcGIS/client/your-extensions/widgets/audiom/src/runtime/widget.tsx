@@ -18,7 +18,7 @@ import { JimuConfig } from '../utils/JimuConfig'
 import { bundledStatus, paintAudiomStyles, restoreAudiomStyles, sendFollowHit, startBundledRuntime, type BundledRuntimeHandle, type PointFeature, type RuntimeStyle } from './bundledRuntime'
 import { bundledStatusLine } from './statusLine'
 import { holdAudiomRenderer, VectorStyleMode, type SymbolLayer } from './audiomSymbols'
-import { needsSpeechCoverage, snapshotFeaturesFromMapView, stepTarget, type MapSnapshot, type SnapshotMapTypeHint, type SpeechCoverage } from './mapSnapshot'
+import { needsSpeechCoverage, navigationFence, snapshotFeaturesFromMapView, stepTarget, type GeographicExtent, type MapSnapshot, type SnapshotMapTypeHint, type SpeechCoverage } from './mapSnapshot'
 import { resolveRulesFileUrl, rulesUrlForLayer } from './rulesStyle'
 import { bundledSoundpackName, resolveSoundpackFallbackUrl, resolveSoundpackUrl } from './soundpackUrl'
 import { MapType } from '@xrnavigation/audiom-embedder/dist/AudiomSource'
@@ -446,6 +446,9 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
   const bundledMapItemIdRef = useRef('')
   const bundledHandleRef = useRef<BundledRuntimeHandle | null>(null)
   const navigationExtent = useRef<{ itemId: string, extent: [number, number, number, number] } | null>(null)
+  // Set once a whole-loaded map is fenced to its data. A later camera settle
+  // must not put the Kauai viewpoint back in front of the rest of Hawaii.
+  const dataFenceItem = useRef('')
   // Adding a map writes the data source into the builder store before the
   // widget props update. Refresh only when that connected item changes.
   useEffect(() => {
@@ -475,9 +478,12 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
   )
   const onViewSettled = useCallback((view: { extent?: ViewExtent }) => {
     const itemId = bundledMapItemIdRef.current
+    // The data fence already replaced this camera. Do not write it back.
+    if (itemId && dataFenceItem.current === itemId) return
     void geographicExtentOf(view).then((extent) => {
       if (!itemId || !extent) return
       if (bundledMapItemIdRef.current !== itemId) return
+      if (dataFenceItem.current === itemId) return
       navigationExtent.current = { itemId, extent }
       void bundledHandleRef.current?.setNavigationExtent(extent).catch(logRuntimeFailure)
     })
@@ -543,7 +549,8 @@ const Widget = (props: AllWidgetProps<ImmutableObject<IAudiomConfig>>) => {
     bundledMapItemId,
     viewpointReady,
     navigationExtent,
-    sanitizedConfig.showMapLabels !== false
+    sanitizedConfig.showMapLabels !== false,
+    dataFenceItem
   )
   bundledHandleRef.current = bundledHandle
   const placeRulesKey = snapshotMapTypes.map((item) =>
@@ -1223,6 +1230,9 @@ function EsriMapSurface (props: {
     if (!view?.goTo || !surfaceReady || !hasAvatar) return
     // The previous item's indicator must not pull the new map back to it.
     if (props.mapItemId && props.viewpointReady === false) return
+    // A fit onto the whole map is in flight. Recentering now would interrupt
+    // it and leave the camera on the saved viewpoint.
+    if (readMountedSurface(container.current)?.holdFollow) return
     if (!hasMapCenter(reportedLongitude, reportedLatitude)) return
     void view.goTo({ center: [reportedLongitude, reportedLatitude] }, CAMERA_JUMP).catch((): void => undefined)
   }, [hasAvatar, reportedLongitude, reportedLatitude, surfaceReady, props.mapItemId, props.viewpointReady])
@@ -1242,7 +1252,10 @@ function EsriMapSurface (props: {
     if (!props.mapItemId || props.viewpointReady === false) return
     if (appliedViewpoint.current === props.mapItemId) return
     if (!hasMapCenter(props.longitude, props.latitude)) return
-    const view = readMountedSurface(container.current)?.view
+    const mounted = readMountedSurface(container.current)
+    // The data extent already framed this map. The saved Kauai camera must not replace it.
+    if (mounted?.fittedToData) return
+    const view = mounted?.view
     if (!view?.goTo || !surfaceReady) return
     appliedViewpoint.current = props.mapItemId
     appliedZoom.current = props.zoom
@@ -1251,6 +1264,7 @@ function EsriMapSurface (props: {
     }
     if (typeof props.zoom === 'number' && Number.isFinite(props.zoom)) target.zoom = props.zoom
     void view.goTo(target).then(() => {
+      if (readMountedSurface(container.current)?.fittedToData) return
       onViewSettledRef.current?.(view)
     }).catch((): void => undefined)
   }, [props.mapItemId, props.viewpointReady, props.longitude, props.latitude, props.zoom, surfaceReady])
@@ -1829,6 +1843,42 @@ interface ViewExtent {
 }
 
 /**
+ * Frame the drawn view on a whole-loaded map. The saved camera is not that
+ * frame: Hawaii opens on Kauai and the edge of that view cuts the next island.
+ * Avatar-follow is held until the goTo finishes, or it interrupts the fit.
+ */
+async function fitViewToExtent (
+  surface: MountedMapSurface | null,
+  view: { goTo?: (target: unknown) => Promise<unknown> } | undefined,
+  extent: GeographicExtent
+): Promise<void> {
+  if (!view?.goTo) return
+  if (surface) surface.holdFollow = true
+  try {
+    const [Extent] = await loadArcGISJSAPIModules([
+      'esri/geometry/Extent'
+    ]) as [new (properties: {
+      xmin: number
+      ymin: number
+      xmax: number
+      ymax: number
+      spatialReference: { wkid: number }
+    }) => unknown]
+    await view.goTo(new Extent({
+      xmin: extent.west,
+      ymin: extent.south,
+      xmax: extent.east,
+      ymax: extent.north,
+      spatialReference: { wkid: Wkid.Wgs84 }
+    }))
+  } catch {
+    // The fence is already the data extent. A failed fit leaves the camera.
+  } finally {
+    if (surface) surface.holdFollow = false
+  }
+}
+
+/**
  * The drawn view extent as [west, south, east, north] in longitude and
  * latitude. Esri wraps longitude into ±180. A view wider than the world,
  * which zoom 2 is, comes back with west > east, and the runtime rejects
@@ -1897,7 +1947,8 @@ function useBundledRuntime (
   mapItemId?: string,
   viewpointReady = true,
   navigationExtent?: { current: { itemId: string, extent: [number, number, number, number] } | null },
-  showMapLabels = true
+  showMapLabels = true,
+  dataFenceItem?: { current: string }
 ): BundledRuntimeHandle | null {
   const [handle, setHandle] = useState<BundledRuntimeHandle | null>(null)
   // The status line reads handle.lastError when it renders. An error that
@@ -1928,6 +1979,8 @@ function useBundledRuntime (
     `${item.id || item.title || item.url || ''}:${item.enabled === false ? '0' : item.enabled === true ? '1' : ''}`
   ).join('|')
   const loadedSnapshot = useRef<MapSnapshot | null>(null)
+  // Once per item. A later layer toggle must not yank a zoom the user chose.
+  const fittedItem = useRef('')
   // One extra query when a bound source published a count and no tracts.
   const retriedEmptySnapshot = useRef('')
   // `layer` means a step can name any plot already. An extent is the
@@ -2081,10 +2134,12 @@ function useBundledRuntime (
     const settled = navigationExtent?.current
     if (!handle || !settled || !mapItemId) return
     if (settled.itemId !== mapItemId) return
+    // A whole-loaded map already replaced this camera with its data extent.
+    if (dataFenceItem?.current === mapItemId) return
     const fence = usableNavigationExtent(...settled.extent)
     if (!fence) return
     void handle.setNavigationExtent(fence).catch(logRuntimeFailure)
-  }, [handle, mapItemId, navigationExtent])
+  }, [handle, mapItemId, navigationExtent, dataFenceItem])
   // Step size is not a session restart. The start reads it once; a later
   // settings write has to reach the live avatar or the next arrow key still
   // uses the distance from when the map loaded.
@@ -2123,7 +2178,12 @@ function useBundledRuntime (
     if (!handle || !map) return
     let cancelled = false
     let layerHandle: { remove?: () => void } | undefined
-    const drawnView = (surface?.view || jimuMapView?.view) as { extent?: ViewExtent, map?: unknown, graphics?: unknown } | undefined
+    const drawnView = (surface?.view || jimuMapView?.view) as {
+      extent?: ViewExtent
+      map?: unknown
+      graphics?: unknown
+      goTo?: (target: unknown) => Promise<unknown>
+    } | undefined
     // view is the MapView, so room names can be drawn in view.graphics
     // above every layer. map alone is the fallback for the layer walk.
     const view = { map, view: drawnView }
@@ -2197,15 +2257,22 @@ function useBundledRuntime (
       // Record the snapshot before any further async step so a pattern/color
       // repaint, or a Map Type change, has it without querying again.
       loadedSnapshot.current = snapshot
-      // The navigation wall is the whole drawn map, not the bbox of the
-      // features that loaded. A settled view extent from the new item wins
-      // over a read taken before that item's viewpoint was applied.
+      // A map loaded whole is fenced to that data. The camera is a viewpoint:
+      // Hawaii's saved box is Kauai, and that wall cuts the next island. A
+      // neighborhood stays on the drawn view. A settled camera must not
+      // replace the data fence after the query.
       const settled = navigationExtent?.current
       const rawExtent = settled && settled.itemId === mapItemId
         ? settled.extent
         : await geographicExtentOf(drawnView)
-      const extent = rawExtent && usableNavigationExtent(...rawExtent)
+      const viewFence = rawExtent && usableNavigationExtent(...rawExtent)
+      const extent = navigationFence(snapshot.coverage, snapshot.loadedExtent, viewFence)
       if (!stillThisMap()) return
+      const fencedToData = snapshot.coverage === 'layer' && Boolean(snapshot.loadedExtent) && Boolean(extent)
+      if (fencedToData && mapItemId) {
+        if (dataFenceItem) dataFenceItem.current = mapItemId
+        if (surface) surface.fittedToData = true
+      }
       // The runtime keeps the fence across snapshots, and applies it when
       // its map opens. A wrapped world view is not sent: west must be less
       // than east or the runtime rejects the call.
@@ -2216,17 +2283,25 @@ function useBundledRuntime (
       if (!stillThisMap()) return
       await handle.replaceSources(snapshot)
       if (!stillThisMap()) return
+      // replaceSources rebuilds the walls from the features it just added.
+      // Set the data fence again or that rebuild can leave tract 212.03 outside.
+      if (extent) await handle.setNavigationExtent(extent)
       // Only after the runtime has the features. A failed publish must leave
       // the next step willing to query again.
       coverageRef.current = snapshot.coverage
       // A viewpoint that settled while the query was running replaces the
-      // extent captured at the start of that query.
+      // extent captured at the start of that query. Not when the fence is
+      // the data: that settle is the camera that cut the island.
       const latestExtent = navigationExtent?.current
-      const latestFence = latestExtent && latestExtent.itemId === mapItemId
+      const latestFence = !fencedToData && latestExtent && latestExtent.itemId === mapItemId
         ? usableNavigationExtent(...latestExtent.extent)
         : undefined
       if (latestFence && latestFence !== extent) {
         await handle.setNavigationExtent(latestFence)
+      }
+      if (fencedToData && snapshot.loadedExtent && fittedItem.current !== mapItemId) {
+        fittedItem.current = mapItemId || ''
+        await fitViewToExtent(surface, drawnView, snapshot.loadedExtent)
       }
       // The first map reports the legend's statistic. Paint that field too.
       // A failed paint keeps the renderer just applied.

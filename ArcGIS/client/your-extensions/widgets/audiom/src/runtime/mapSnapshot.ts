@@ -5,7 +5,7 @@ import { ALL_FEATURES_WHERE, ALL_FIELDS, CATEGORY_FIELDS, DEFAULT_OBJECT_ID_FIEL
 import { AUDIOM_AVATAR_LAYER_ID } from './chrome'
 import { graphicName, loadMapModules } from './esriMapSurface'
 import { applyConfiguredRules, rulesUrlForLayer } from './rulesStyle'
-import { isWebMercatorWkid, webMercatorToLonLat, Wkid } from './spatialReference'
+import { isWebMercatorWkid, usableNavigationExtent, webMercatorToLonLat, Wkid } from './spatialReference'
 
 /** One source of the runtime contract's snapshot. */
 export type SnapshotSource = SourceSnapshot['sources'][number]
@@ -65,6 +65,11 @@ export interface MapSnapshot extends SourceSnapshot {
    * step already has its feature.
    */
   coverage?: SpeechCoverage
+  /**
+   * Filtered extent of layers loaded whole. The navigation wall uses this
+   * instead of the camera. A Kauai viewpoint is not the state of Hawaii.
+   */
+  loadedExtent?: GeographicExtent
 }
 
 /** Every record in the snapshot, across its sources. */
@@ -166,6 +171,8 @@ export interface SnapshotLayer {
   /** Service extent. A national extract is wide even when the feature count is a city's. */
   fullExtent?: SnapshotRawExtent
   /** Filtered extent. A State = 'Hawaii' clause is not the national service extent. */
+  /** Filtered geographic extent when this copy was loaded whole. Not a contract field. */
+  loadedExtent?: GeographicExtent
   queryExtent?: (query: unknown) => Promise<{ extent?: SnapshotRawExtent } | SnapshotRawExtent>
   /** How this copy was queried. Not a contract field. */
   queryMode?: 'whole' | 'neighborhood' | 'view' | 'page'
@@ -636,7 +643,126 @@ export async function snapshotFeaturesFromMapView (
   }
   snapshot.coverage = coverageOf(loaded)
   snapshot.queriedLayers = loaded
+  // Rings win over a view-sized queryExtent. Tract 211.01 is the eastern
+  // shore and 212.03 the south of Hawaiʻi island; a camera box never reaches
+  // them. The pad keeps that shore inside the wall, not on it.
+  expandLoadedExtents(loaded)
+  snapshot.loadedExtent = padLoadedExtent(unionLoadedExtent(loaded))
   return snapshot
+}
+
+/**
+ * The navigation fence, [west, south, east, north]. A map loaded whole is
+ * fenced to that data. The camera is only a viewpoint: Hawaii's saved box is
+ * Kauai, and that wall cuts the next island. A neighborhood stays on the
+ * drawn view. The US weather extract is not a wall around the country.
+ */
+export function navigationFence (
+  coverage: SpeechCoverage | undefined,
+  data: GeographicExtent | undefined,
+  view: readonly [number, number, number, number] | undefined
+): [number, number, number, number] | undefined {
+  if (coverage === 'layer' && data) {
+    const fenced = usableNavigationExtent(data.west, data.south, data.east, data.north)
+    if (fenced) return fenced
+  }
+  if (!view) return undefined
+  return usableNavigationExtent(view[0], view[1], view[2], view[3])
+}
+
+/**
+ * Shoreline margin. Tract 211.01's eastern shore is the service extent, so a
+ * wall on that box cuts the tract. A few kilometres keeps the outer tracts
+ * inside after the tangent-plane fence is taken from the box corners.
+ */
+const FENCE_PAD_DEGREES = 0.05
+
+/** Grow a whole-loaded extent to every loaded ring. A query extent can be the camera. */
+function expandLoadedExtents (layers: readonly SnapshotLayer[]): void {
+  for (const layer of layers) {
+    if (layer.queryMode !== 'whole') continue
+    const rings = extentOfFeatures(layer.features)
+    const union = unionGeographic(layer.loadedExtent, rings)
+    if (union) layer.loadedExtent = union
+  }
+}
+
+function padLoadedExtent (extent: GeographicExtent | undefined): GeographicExtent | undefined {
+  if (!extent) return undefined
+  return {
+    west: extent.west - FENCE_PAD_DEGREES,
+    south: extent.south - FENCE_PAD_DEGREES,
+    east: extent.east + FENCE_PAD_DEGREES,
+    north: extent.north + FENCE_PAD_DEGREES
+  }
+}
+
+function unionGeographic (
+  left: GeographicExtent | undefined,
+  right: GeographicExtent | undefined
+): GeographicExtent | undefined {
+  if (!left) return right
+  if (!right) return left
+  return {
+    west: Math.min(left.west, right.west),
+    south: Math.min(left.south, right.south),
+    east: Math.max(left.east, right.east),
+    north: Math.max(left.north, right.north)
+  }
+}
+
+/** Longitude and latitude box of loaded rings. Metres are skipped. */
+function extentOfFeatures (
+  features: readonly SnapshotFeature[] | undefined
+): GeographicExtent | undefined {
+  let west = Infinity
+  let south = Infinity
+  let east = -Infinity
+  let north = -Infinity
+  const visit = (x: number, y: number) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    if (Math.abs(x) > 180 || Math.abs(y) > 90) return
+    west = Math.min(west, x)
+    south = Math.min(south, y)
+    east = Math.max(east, x)
+    north = Math.max(north, y)
+  }
+  for (const feature of features || []) {
+    const geometry = feature.geometry
+    if (!geometry) continue
+    if (typeof geometry.x === 'number' && typeof geometry.y === 'number') visit(geometry.x, geometry.y)
+    if (typeof geometry.longitude === 'number' && typeof geometry.latitude === 'number') {
+      visit(geometry.longitude, geometry.latitude)
+    }
+    for (const ring of geometry.rings || []) {
+      for (const point of ring) visit(point[0], point[1])
+    }
+    for (const path of geometry.paths || []) {
+      for (const point of path) visit(point[0], point[1])
+    }
+  }
+  if (!(west < east) || !(south < north)) return undefined
+  return { west, south, east, north }
+}
+
+/** Union of the filtered extents recorded for layers that were loaded whole. */
+export function unionLoadedExtent (
+  layers: readonly SnapshotLayer[] | undefined
+): GeographicExtent | undefined {
+  let union: GeographicExtent | undefined
+  for (const layer of layers || []) {
+    if (layer.queryMode !== 'whole' || !layer.loadedExtent) continue
+    const extent = layer.loadedExtent
+    union = union
+      ? {
+          west: Math.min(union.west, extent.west),
+          south: Math.min(union.south, extent.south),
+          east: Math.max(union.east, extent.east),
+          north: Math.max(union.north, extent.north)
+        }
+      : extent
+  }
+  return union
 }
 
 /**
@@ -798,6 +924,10 @@ async function layerGeographicExtent (layer: SnapshotLayer): Promise<GeographicE
     try {
       const query = layer.createQuery()
       query.returnGeometry = false
+      // A copied view geometry would report Kauai and leave tract 212.03 outside.
+      query.geometry = null
+      query.spatialRelationship = undefined
+      query.outSpatialReference = { wkid: Wkid.Wgs84 }
       const geographic = geographicExtent(extentFromQuery(await layer.queryExtent(query)))
       if (geographic) return geographic
     } catch {
@@ -946,6 +1076,9 @@ async function queryLayerFeatures (
       query.geometry = null
       query.spatialRelationship = undefined
       copy.queryMode = 'whole'
+      // The wall needs this extent, not the camera. fullExtent of a filtered
+      // census layer is the nation; geographic is the State = 'Hawaii' box.
+      if (geographic) copy.loadedExtent = geographic
     } else if (neighborhood) {
       query.geometry = neighborhood.geometry
       query.spatialRelationship = 'intersects'

@@ -1,4 +1,4 @@
-import { hitRecord, needsSpeechCoverage, neighborhoodAround, snapshotFeaturesFromMapView, snapshotFromMapView, snapshotRecords, stepTarget, type MapSnapshot } from '../../src/runtime/mapSnapshot'
+import { hitRecord, navigationFence, needsSpeechCoverage, neighborhoodAround, snapshotFeaturesFromMapView, snapshotFromMapView, snapshotRecords, stepTarget, type MapSnapshot } from '../../src/runtime/mapSnapshot'
 import { setMapModuleLoader } from '../../src/runtime/esriMapSurface'
 import { webMercatorToLonLat } from '../../src/runtime/spatialReference'
 import * as fs from 'fs'
@@ -1335,6 +1335,73 @@ describe('map snapshot', () => {
     expect(snapshot.coverage).toBe('layer')
     expect(records(snapshot).map((record) => record.attributes.name)).toEqual(['Census Tract 201'])
     expect(snapshot.sources.find((source) => source.id === 'tracts')?.recordCount).toBe(436)
+  })
+
+  it('fences a whole Hawaii load past the Kauai camera, including tracts 211.01 and 212.03', async () => {
+    // A view-constrained extent query. The outer tracts are not in this box.
+    const camera: [number, number, number, number] = [-159.82022327720844, 21.90405762342492, -159.29116291343965, 22.232090591732728]
+    // Eastern shore of Hawaiʻi island, and the south tract beside it.
+    const tract211 = { west: -154.96634252159524, south: 19.357729475151988, east: -154.80663652066664, north: 19.51822946510213 }
+    const tract212 = { west: -155.83899950742716, south: 19.05523250236207, east: -155.01636952100313, north: 19.54759247800853 }
+    const ring = (box: { west: number, south: number, east: number, north: number }) => [[
+      [box.west, box.south], [box.east, box.south], [box.east, box.north], [box.west, box.north], [box.west, box.south]
+    ]]
+    const tracts = {
+      id: 'tracts',
+      title: 'Tract',
+      type: 'feature',
+      visible: true,
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      fields: [{ name: 'OBJECTID' }, { name: 'NAME' }],
+      definitionExpression: "State = 'Hawaii'",
+      fullExtent: {
+        xmin: -19851966,
+        ymin: 2144424,
+        xmax: -17232996,
+        ymax: 3299775,
+        spatialReference: { wkid: 102100 }
+      },
+      createQuery () {
+        return { where: this.definitionExpression, geometry: { xmin: camera[0], ymin: camera[1], xmax: camera[2], ymax: camera[3] } }
+      },
+      queryExtent (query: { geometry?: unknown, outSpatialReference?: { wkid?: number } }) {
+        expect(query.geometry).toBeNull()
+        expect(query.outSpatialReference).toEqual({ wkid: 4326 })
+        return Promise.resolve({
+          xmin: camera[0],
+          ymin: camera[1],
+          xmax: camera[2],
+          ymax: camera[3],
+          spatialReference: { wkid: 4326 }
+        })
+      },
+      queryFeatureCount () {
+        return Promise.resolve(436)
+      },
+      queryFeatures () {
+        return Promise.resolve({
+          features: [
+            { attributes: { OBJECTID: 1, NAME: 'Census Tract 211.01' }, geometry: { rings: ring(tract211) } },
+            { attributes: { OBJECTID: 2, NAME: 'Census Tract 212.03' }, geometry: { rings: ring(tract212) } }
+          ]
+        })
+      }
+    }
+    const snapshot = await snapshotFeaturesFromMapView({
+      view: { extent: { xmin: camera[0], ymin: camera[1], xmax: camera[2], ymax: camera[3] } },
+      map: { allLayers: { forEach (fn) { fn(tracts) } } }
+    }, 'map-1', [
+      { id: 'tracts', title: 'Tract', enabled: true, mapType: 'heatmap' }
+    ], undefined, { longitude: -159.55569309532407, latitude: 22.068074107578816 })
+    expect(snapshot.coverage).toBe('layer')
+    const fence = navigationFence(snapshot.coverage, snapshot.loadedExtent, camera)
+    expect(fence).toBeDefined()
+    expect(fence?.[0]).toBeLessThan(tract212.west)
+    expect(fence?.[1]).toBeLessThan(tract212.south)
+    expect(fence?.[2]).toBeGreaterThan(tract211.east)
+    expect(fence?.[3]).toBeGreaterThan(Math.max(tract211.north, tract212.north))
+    expect(fence).not.toEqual(camera)
   })
 
   it('keeps a census State filter instead of reloading national tract tiles', async () => {

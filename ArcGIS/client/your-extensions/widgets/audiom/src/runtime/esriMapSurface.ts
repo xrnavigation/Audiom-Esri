@@ -167,6 +167,13 @@ export interface MountedMapSurface {
   onIndicatorClick?: () => void
   /** A map click that is not the avatar. Null closes Audiom's popup. */
   onFeatureClick?: (point: FeatureClickPoint | null) => void
+  /**
+   * A whole-loaded map has been framed on its data extent. A saved camera,
+   * such as the Kauai viewpoint, must not pull that frame back.
+   */
+  fittedToData?: boolean
+  /** True while that frame is being applied, so avatar-follow does not interrupt it. */
+  holdFollow?: boolean
 }
 
 export interface MapModules {

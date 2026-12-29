@@ -1,0 +1,6 @@
+{
+	"id": "hawaii-map-boundary",
+	"category": "Fixed",
+	"summary": "The Hawaii map boundary encloses the state instead of stopping in the next island.",
+	"details": "A map loaded whole is fenced to its tracts, not the saved camera. Hawaii's viewpoint is only Kauai, so a wall on that box never reached the other islands. The wall also has to use every corner of that fence: the northeast corner alone cuts Maui tract 302.01 even though the tract is inside the box. A neighborhood, such as the US weather map, is still fenced to the drawn view."
+}
