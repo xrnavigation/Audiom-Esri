@@ -81,6 +81,10 @@ async function main () {
     'Turf default exports must also be named, or 1.12–1.20 cannot compile runtime 0.3.12')
   const addNamedDefault = require('./turf-named-exports').addNamedDefault
   assert.strictEqual(
+    addNamedDefault('function bbox() {}\nexport default bbox;\n'),
+    'function bbox() {}\nexport default bbox;\n\nexport { bbox };\n'
+  )
+  assert.strictEqual(
     addNamedDefault('export default function destination() {}\n'),
     'export default function destination() {}\n\nexport { destination };\n'
   )

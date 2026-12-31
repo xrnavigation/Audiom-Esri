@@ -6,21 +6,26 @@
  * name, so publishing it as a named export makes the import resolve.
  */
 function addNamedDefault(source) {
-  const names = new Set()
-  const patterns = [
-    /export default function ([A-Za-z_$][\w$]*)/g,
-    /exports\.default = ([A-Za-z_$][\w$]*);/g
-  ]
-  for (const pattern of patterns) {
-    for (const match of source.matchAll(pattern)) names.add(match[1])
+  const esm = new Set()
+  const cjs = new Set()
+  for (const match of source.matchAll(/export default function ([A-Za-z_$][\w$]*)/g)) {
+    esm.add(match[1])
+  }
+  // @turf/bbox publishes `function bbox` and then `export default bbox`.
+  for (const match of source.matchAll(/export default ([A-Za-z_$][\w$]*)\s*;/g)) {
+    if (match[1] !== 'function' && match[1] !== 'class') esm.add(match[1])
+  }
+  for (const match of source.matchAll(/exports\.default = ([A-Za-z_$][\w$]*);/g)) {
+    cjs.add(match[1])
   }
   let extra = ''
-  for (const name of names) {
+  for (const name of esm) {
     if (new RegExp('export\\s*\\{[^}]*\\b' + name + '\\b').test(source)) continue
-    if (source.includes('exports.' + name + ' =')) continue
-    if (source.includes('export default function ' + name)) {
-      extra += 'export { ' + name + ' };\n'
-    } else if (source.includes('exports.default = ' + name)) {
+    extra += 'export { ' + name + ' };\n'
+  }
+  if (!source.includes('export default')) {
+    for (const name of cjs) {
+      if (source.includes('exports.' + name + ' =')) continue
       extra += 'exports.' + name + ' = ' + name + ';\n'
     }
   }
