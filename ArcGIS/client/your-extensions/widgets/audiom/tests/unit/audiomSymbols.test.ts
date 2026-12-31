@@ -1,4 +1,6 @@
-import { applyAudiomLabels, applyAudiomSymbols, colorWithOpacity, heatmapField, labelExpression, labelFieldsOf, LABEL_MIN_SCALE, restoreAudiomLabels, restoreAudiomSymbols, styleKey, symbolFor, patternTileUrl, VectorStyleMode } from '../../src/runtime/audiomSymbols'
+import { applyAudiomLabels, applyAudiomSymbols, BOTH_FILL_FACTOR, colorWithOpacity, fillOpacityFor, heatmapField, holdAudiomRenderer, labelExpression, labelFieldsOf, LABEL_MIN_SCALE, rememberAudiomRenderer, restoreAudiomLabels, restoreAudiomSymbols, styleKey, symbolFor, patternTileUrl, VectorStyleMode } from '../../src/runtime/audiomSymbols'
+import { patternTileSvg } from '../../src/runtime/patternTiles'
+import { resolveVectorAppearance } from '../../src/runtime/vectorAppearance'
 
 class FakeSymbol {
   properties: unknown
@@ -43,23 +45,50 @@ describe('audiom symbols', () => {
       'fill-opacity': 0.5,
       stroke: '#04203e',
       'stroke-width': 2
-    }) as FakeSymbol
+    }, VectorStyleMode.Colors) as FakeSymbol
     expect(fill.properties).toMatchObject({
       color: [123, 191, 117, 128],
       style: 'solid'
     })
 
-    const patterned = symbolFor(modules, 'polygon', {
+    const colorsOnly = symbolFor(modules, 'polygon', {
       fill: '#7bbf75',
       'fill-pattern': 'caret-pattern',
       stroke: '#04203e'
-    }) as FakeSymbol
-    expect(patterned.properties).toMatchObject({
-      url: patternTileUrl('caret-pattern', 16, '#7bbf75'),
-      width: 16,
-      height: 16
+    }, VectorStyleMode.Colors) as FakeSymbol
+    expect(colorsOnly.properties).toMatchObject({
+      color: '#7bbf75',
+      style: 'solid'
     })
-    expect(String((patterned.properties as { url: string }).url)).toContain('svg')
+  })
+
+  it('uses the embed both-mode fill factor and keeps a loaded renderer', () => {
+    expect(fillOpacityFor(VectorStyleMode.Both, undefined)).toBe(BOTH_FILL_FACTOR)
+    expect(fillOpacityFor(VectorStyleMode.Colors, 0.5)).toBe(0.5)
+    const both = symbolFor(modules, 'polygon', {
+      fill: '#7bbf75',
+      'fill-pattern': 'caret-pattern'
+    }, VectorStyleMode.Both) as FakeSymbol
+    expect((both.properties as { url?: string }).url).toBe(
+      patternTileUrl('caret-pattern', 16, '#7bbf75', BOTH_FILL_FACTOR)
+    )
+    const host = { type: 'class-breaks', field: 'HrsUntilExpiration' }
+    const painted = { type: 'unique-value' }
+    const layer = {
+      renderer: painted as unknown,
+      watch (name: string, cb: () => void) {
+        this.onRenderer = name === 'renderer' ? cb : undefined
+      },
+      onRenderer: undefined as (() => void) | undefined
+    }
+    rememberAudiomRenderer(layer, 'both')
+    layer.renderer = host
+    layer.onRenderer?.()
+    expect(layer.renderer).toBe(painted)
+    expect(holdAudiomRenderer(layer)).toBe(false)
+    layer.renderer = host
+    expect(holdAudiomRenderer(layer)).toBe(true)
+    expect(layer.renderer).toBe(painted)
   })
 
   it('suppresses fill color in patterns mode and skips none/hidden', () => {
@@ -152,7 +181,7 @@ describe('audiom symbols', () => {
     expect(layer.__audiomOriginalRenderer).toBe(host)
   })
 
-  it('paints a rules file category onto indoor features instead of flat grey', () => {
+  it('paints a rules file category onto indoor features instead of the host renderer', () => {
     const host = { kind: 'host', type: 'simple' }
     const features = [
       { attributes: { OBJECTID: 1, USE_TYPE: 'Office', fill: '#e7ecef', stroke: '#6c757d', 'fill-pattern': 'dot-pattern' } },
@@ -207,43 +236,68 @@ describe('audiom symbols', () => {
     expect(layer.renderer).toBe(host)
   })
 
-  it('paints travel and indoor as flat grey and keeps the host renderer saved', () => {
+  it('paints the embed category color and pattern instead of a transparent host fill', () => {
     const host = { kind: 'host', type: 'simple' }
-    const features = [1, 2, 3, 4, 5].map((value) => ({
-      attributes: { OBJECTID: value, percent: value * 10 }
-    }))
+    const features = [
+      { attributes: { OBJECTID: 1, Event: 'Tornado Warning', percent: 10 } },
+      { attributes: { OBJECTID: 2, Event: 'Tornado Warning', percent: 20 } },
+      { attributes: { OBJECTID: 3, Event: 'Flood Warning', percent: 30 } }
+    ]
     const layer: {
       geometryType: string
       objectIdField: string
-      renderer: { type?: string, symbol?: { properties?: { color?: string } } }
+      displayField: string
+      title: string
+      renderer: { kind?: string, type?: string, symbol?: { properties?: { color?: string, url?: string } }, properties?: unknown }
       features: typeof features
       __audiomOriginalRenderer?: unknown
     } = {
       geometryType: 'polygon',
       objectIdField: 'OBJECTID',
+      displayField: 'Event',
+      title: 'Events',
       renderer: host,
       features
     }
+    const tornado = resolveVectorAppearance({ name: 'Tornado Warning', sourceName: 'Events' }, '', 'Polygon')
+    const flood = resolveVectorAppearance({ name: 'Flood Warning', sourceName: 'Events' }, '', 'Polygon')
+    expect(tornado.fill).not.toBe(flood.fill)
+    expect(applyAudiomSymbols(layer, modules, features, VectorStyleMode.Both, undefined, undefined, 0, 'travel')).toBe(true)
+    expect(layer.renderer).not.toBe(host)
+    expect(layer.__audiomOriginalRenderer).toBe(host)
+    const painted = layer.renderer as unknown as FakeSymbol
+    const infos = (painted.properties as {
+      field?: string
+      uniqueValueInfos?: Array<{ value: string, symbol: FakeSymbol }>
+      defaultSymbol?: FakeSymbol
+    })
+    expect(infos.field).toBe('Event')
+    expect(infos.uniqueValueInfos?.map((info) => info.value).sort()).toEqual(['Flood Warning', 'Tornado Warning'])
+    const tornadoSymbol = infos.uniqueValueInfos?.find((info) => info.value === 'Tornado Warning')?.symbol
+    const tile = Buffer.from(String((tornadoSymbol?.properties as { url?: string }).url).split(',')[1], 'base64').toString()
+    expect(tile).toBe(patternTileSvg(tornado['fill-pattern'], 16, tornado.fill, BOTH_FILL_FACTOR))
+    expect(infos.defaultSymbol).toBeTruthy()
+    expect(applyAudiomSymbols(layer, modules, features, VectorStyleMode.Both, undefined, undefined, 0, 'travel', false, '', {
+      field: 'Name',
+      values: ['Abbeville', 'Absaroka Mountains', 'Accomack']
+    })).toBe(true)
+    const catalogPaint = layer.renderer as unknown as FakeSymbol
+    const catalogInfos = (catalogPaint.properties as {
+      field?: string
+      uniqueValueInfos?: Array<{ value: string, symbol: FakeSymbol }>
+    }).uniqueValueInfos
+    expect(catalogInfos?.map((info) => info.value)).toEqual(['Abbeville', 'Absaroka Mountains', 'Accomack'])
+    expect(catalogInfos?.[0].symbol).not.toBe(catalogInfos?.[1].symbol)
     expect(applyAudiomSymbols(layer, modules, features, VectorStyleMode.Colors, 'percent', undefined, 0, 'heatmap')).toBe(true)
+    expect(layer.__audiomOriginalRenderer).toBe(host)
+    expect(applyAudiomSymbols(layer, modules, features, VectorStyleMode.Colors, undefined, undefined, 0, 'indoor')).toBe(true)
     expect(layer.renderer).not.toBe(host)
     expect(layer.__audiomOriginalRenderer).toBe(host)
-    expect(applyAudiomSymbols(layer, modules, features, VectorStyleMode.Colors, 'percent', undefined, 0, 'travel')).toBe(true)
-    expect(layer.renderer).not.toBe(host)
-    expect(layer.renderer.type).toBe('simple')
-    expect(layer.renderer.symbol.properties.color).toBe('#b0b0b0')
-    expect(layer.__audiomOriginalRenderer).toBe(host)
-    expect(applyAudiomSymbols(layer, modules, features, VectorStyleMode.Colors, 'percent', undefined, 0, 'heatmap')).toBe(true)
-    expect(layer.renderer).not.toBe(host)
-    expect(layer.renderer.symbol).toBeUndefined()
-    expect(applyAudiomSymbols(layer, modules, features, VectorStyleMode.Colors, 'percent', undefined, 0, 'indoor')).toBe(true)
-    expect(layer.renderer.symbol.properties.color).toBe('#b0b0b0')
-    expect(layer.__audiomOriginalRenderer).toBe(host)
-    expect(applyAudiomSymbols(layer, modules, features, VectorStyleMode.Colors, 'percent', undefined, 0, 'standard')).toBe(true)
-    expect(layer.renderer.symbol.properties.color).toBe('#b0b0b0')
-    expect(layer.__audiomOriginalRenderer).toBe(host)
+    expect(applyAudiomSymbols(layer, modules, features, VectorStyleMode.Colors, undefined, undefined, 0, 'standard')).toBe(true)
+    expect((layer.renderer as unknown as FakeSymbol).properties).toMatchObject({ field: 'Event' })
   })
 
-  it('leaves a filtered census renderer in place instead of painting indoor grey', () => {
+  it('leaves a filtered census renderer in place instead of replacing it', () => {
     const host = { type: 'unique-value', field: 'B03002_001E' }
     const features = [{ attributes: { OBJECTID: 1, State: 'Hawaii' } }]
     const layer = {
@@ -256,6 +310,79 @@ describe('audiom symbols', () => {
     expect(applyAudiomSymbols(layer, modules, features, VectorStyleMode.Colors, undefined, undefined, 0, 'indoor')).toBe(false)
     expect(layer.renderer).toBe(host)
     expect(layer.__audiomOriginalRenderer).toBeUndefined()
+  })
+
+  it('paints Hawaii tracts with the same picture-fill class breaks as the weather polygons', () => {
+    const host = { type: 'unique-value' }
+    const features = [1, 2, 3, 4, 5].map((value) => ({
+      attributes: {
+        OBJECTID: value,
+        NAME: `Tract ${value}`,
+        B03002_001E: value * 100,
+        ruleType: 'geographic'
+      }
+    }))
+    const layer = {
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      renderer: host,
+      definitionExpression: "State = 'Hawaii'",
+      minScale: 5073222,
+      features
+    }
+    expect(applyAudiomSymbols(
+      layer, modules, features, VectorStyleMode.Both, 'B03002_001E', undefined, 0, 'heatmap', true
+    )).toBe(true)
+    expect(layer.renderer).not.toBe(host)
+    expect((layer.renderer as FakeSymbol).properties).toMatchObject({ field: 'B03002_001E' })
+    expect(layer.outFields).toEqual(['*'])
+    expect(layer.minScale).toBe(0)
+  })
+
+  it('clears the last color or pattern when both legend toggles are off', () => {
+    const features = [1, 2, 3, 4, 5].map((value) => ({
+      attributes: { OBJECTID: value, B03002_001E: value * 1000 }
+    }))
+    const layer = {
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      renderer: { type: 'unique-value' },
+      features,
+      __audiomRenderer: { type: 'class-breaks' }
+    }
+    expect(applyAudiomSymbols(
+      layer, modules, features, VectorStyleMode.Both, 'B03002_001E', undefined, 0, 'heatmap'
+    )).toBe(true)
+    const patterned = layer.renderer
+    expect(applyAudiomSymbols(
+      layer, modules, features, VectorStyleMode.None, 'B03002_001E', undefined, 0, 'heatmap'
+    )).toBe(true)
+    expect(layer.renderer).not.toBe(patterned)
+    expect(layer.__audiomRenderer).toBeUndefined()
+    const painted = layer.renderer as { type: string, symbol: FakeSymbol }
+    expect(painted.type).toBe('simple')
+    expect(painted.symbol.properties).toMatchObject({ color: '#9ca3af', style: 'solid' })
+    expect((painted.symbol.properties as { url?: string }).url).toBeUndefined()
+  })
+
+  it('bakes a pattern tile into each heatmap class, matching the weather picture fills', () => {
+    const features = [1, 2, 3, 4, 5].map((value) => ({
+      attributes: { OBJECTID: value, B03002_001E: value * 1000 }
+    }))
+    const layer = {
+      geometryType: 'polygon',
+      objectIdField: 'OBJECTID',
+      renderer: { type: 'unique-value' },
+      definitionExpression: "State = 'Hawaii'",
+      features
+    }
+    expect(applyAudiomSymbols(
+      layer, modules, features, VectorStyleMode.Both, 'B03002_001E', undefined, 0, 'heatmap', true
+    )).toBe(true)
+    const painted = layer.renderer as FakeSymbol
+    const infos = (painted.properties as { classBreakInfos?: Array<{ symbol: FakeSymbol }> }).classBreakInfos
+    expect(infos?.[0].symbol.properties).toMatchObject({ width: 16, height: 16 })
+    expect(String((infos?.[0].symbol.properties as { url?: string }).url)).toContain('data:image/svg+xml')
   })
 
   it('paints the statistic when a rules file only names the tracts', () => {

@@ -2,11 +2,11 @@
   "created": 1794620010357,
   "description": "",
   "id": "11",
-  "modified": 1794626480128,
+  "modified": 1797973481347,
   "owner": "scionofdesign@gmail.com",
   "tags": [],
   "thumbnail": null,
-  "title": "Untitled experience 1 Copy",
+  "title": "Hawaii Census (Bundled)",
   "type": "Web Experience",
   "snippet": "",
   "typeKeywords": [
@@ -14,9 +14,10 @@
     "Ready To Use",
     "JavaScript",
     "status: Draft",
-    "version:1.20.0",
+    "version:1.21.0",
     "template:blankfullscreen",
-    "modified: 1794626480125"
+    "modified: 1797973481346",
+    "lastEditor:scionofdesign@gmail.com"
   ],
   "portalUrl": "https://xrnavigation.maps.arcgis.com",
   "username": "scionofdesign@gmail.com",

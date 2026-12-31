@@ -1,0 +1,6 @@
+{
+	"id": "bundled-heatmap-picture-fill",
+	"category": "Fixed",
+	"summary": "A bundled heatmap draws picture-fill tracts, and both style toggles off clears the last paint.",
+	"details": "Hawaii was treated as a wide extract, so the snapshot published the service count and no tract records. A filtered count of 2000 or fewer is paged whole again. Those tracts are painted with picture-fill class breaks, the same kind of color and pattern the weather polygons use. Turning off both Show Colors and Show Patterns assigns the embed's flat grey fill instead of leaving the last pattern or color on screen."
+}

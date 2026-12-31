@@ -1,0 +1,6 @@
+{
+	"id": "indoor-rules-place-names",
+	"category": "Fixed",
+	"summary": "A bundled indoor step does not add the floor name the rules file leaves out.",
+	"details": "The tooltip and the step named every visible layer, so a corridor was announced as L1 Corridor and Level 1. The floor catalog matches no rule, and the rules file excludes Level, so those names are left out, matching the embed."
+}

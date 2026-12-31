@@ -726,7 +726,8 @@
         "stepSize": 5,
         "runtimeLocation": "bundled",
         "mapItemId": "219480badda746c8b3693419085a5305",
-        "viewpointItemId": "219480badda746c8b3693419085a5305"
+        "viewpointItemId": "219480badda746c8b3693419085a5305",
+        "assetBaseUrl": "https://audiom-staging.herokuapp.com"
       },
       "id": "widget_23",
       "useMapWidgetIds": [],
@@ -849,7 +850,7 @@
     "portalUrl": "https://xrnavigation.maps.arcgis.com",
     "enableA11yForWidgetSettings": false
   },
-  "timestamp": 1797881801542,
+  "timestamp": 1797906362846,
   "sharedThemeVariables": null,
   "mainLocale": "en",
   "dataSources": {

@@ -1,0 +1,6 @@
+{
+	"id": "legend-service-totals",
+	"category": "Fixed",
+	"summary": "The bundled legend count includes the layer's time filter and is not the neighborhood page.",
+	"details": "The snapshot already asked the service for its filtered total. That count now also keeps the layer's time extent, which is the filter the embed uses, and it is not limited to the features loaded around the avatar."
+}

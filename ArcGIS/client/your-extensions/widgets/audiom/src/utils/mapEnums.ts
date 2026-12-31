@@ -131,6 +131,13 @@ export function isRasterLayerType(layerType: string): boolean {
   return (RASTER_LAYER_TYPES as readonly string[]).includes(layerType)
 }
 
+/** Basemap pictures. Not an operational layer to paint, reorder, or wait on. */
+export function isTileLayerType(layerType?: string): boolean {
+  return layerType === LayerType.TILE ||
+    layerType === LayerType.VECTOR_TILE ||
+    layerType === LayerType.WEB_TILE
+}
+
 /**
  * Checks if a layer type can be used as a data source.
  */

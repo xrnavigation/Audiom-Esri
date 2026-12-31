@@ -1,0 +1,6 @@
+{
+	"id": "widget-keep-last-good",
+	"category": "Fixed",
+	"summary": "A failed widget compile no longer replaces a working Audiom widget.",
+	"details": "If the runtime package is missing while the widget watch compiles, webpack used to emit a bundle that cannot load. That compile now keeps the last widget that could load."
+}
