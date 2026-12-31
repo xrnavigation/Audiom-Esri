@@ -1,0 +1,6 @@
+{
+	"id": "mixed-runtime-soundpack",
+	"category": "Fixed",
+	"summary": "A soundpack load no longer throws when the widget watch has two runtime copies.",
+	"details": "After the runtime link moved off the published package, the watch kept the old catalog and compiled the new world beside it. The old catalog iterates a filter set the new world does not have, so loading a soundpack threw \"filters is not iterable\". The watch now drops that previous copy and will not replace a working widget with the mix."
+}

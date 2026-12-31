@@ -125,29 +125,161 @@ function widgetBundle(outputPath) {
 const MIN_LOADABLE_BUNDLE_BYTES = 5 * 1024 * 1024
 const BUNDLE_SCAN_CHUNK_BYTES = 256 * 1024
 const MISSING_RUNTIME = "Cannot find module '@xrnavigation/audiom-runtime"
+/** The published catalog copies a filter set. A newer world no longer has that set. */
+const OLD_FILTER_LOOP = 'for (const filter of filters) this.filters.add(filter)'
+/** The current catalog stores the map judge instead of copying a filter set. */
+const NEW_JUDGE_ASSIGN = 'this.judge = judge'
 
-/** A compile that could not see the runtime must not replace the working widget. */
-function bundleIsLoadable(file) {
-  if (!fs.existsSync(file)) return false
+function runtimePackageRoot() {
+  return fs.realpathSync(path.join(widgetModules, '@xrnavigation', 'audiom-runtime'))
+}
+
+function timestampFiles(stamps) {
+  if (!stamps) return []
+  if (typeof stamps.keys === 'function') return [...stamps.keys()]
+  return Object.keys(stamps)
+}
+
+/** True when `file` is the linked runtime, including through a junction. */
+function underRuntimeRoot(file, root) {
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep
+  const resolved = path.resolve(file)
+  if (resolved === root || resolved.startsWith(prefix)) return true
+  try {
+    const real = fs.realpathSync(file)
+    return real === root || real.startsWith(prefix)
+  } catch (err) {
+    return false
+  }
+}
+
+/**
+ * Runtime files the watch still has open that are not the linked package.
+ * A file: link can move off the pnpm store while those store files stay
+ * cached, because their bytes did not change.
+ */
+function foreignRuntimeFiles(files, root) {
+  const foreign = []
+  for (const file of files || []) {
+    if (typeof file !== 'string' || !RUNTIME_SNAPSHOT.test(file)) continue
+    if (!underRuntimeRoot(file, root)) foreign.push(file)
+  }
+  return foreign
+}
+
+/** Path of the same file under the linked runtime, or null. */
+function remapRuntime(resource, root) {
+  const match = String(resource).match(/^(.*[\\/]@xrnavigation[\\/]audiom-runtime[\\/])(.*)$/i)
+  if (!match) return null
+  return path.join(root, match[2])
+}
+
+function replacePath(value, from, to) {
+  if (typeof value !== 'string' || !from) return value
+  const forward = from.replace(/\\/g, '/')
+  const back = from.replace(/\//g, '\\')
+  return value.split(from).join(to).split(forward).join(to).split(back).join(to)
+}
+
+/** Point a resolved runtime file at the linked package. Returns true when it changed. */
+function rewriteRuntimeResource(createData, root) {
+  const resource = createData && createData.resource
+  if (!resource || !RUNTIME_SNAPSHOT.test(resource) || underRuntimeRoot(resource, root)) return false
+  const remapped = remapRuntime(resource, root)
+  if (!remapped || !fs.existsSync(remapped)) return false
+  createData.resource = remapped
+  createData.context = path.dirname(remapped)
+  createData.request = replacePath(createData.request, resource, remapped)
+  createData.userRequest = replacePath(createData.userRequest, resource, remapped)
+  return true
+}
+
+/** The old catalog loop and the new judge assignment cannot share one bundle. */
+function runtimeCopiesConflict(text) {
+  return text.includes(OLD_FILTER_LOOP) && text.includes(NEW_JUDGE_ASSIGN)
+}
+
+/**
+ * Why a widget bundle must not replace the working one.
+ * `mixed` is the soundpack crash: the old catalog iterates a filter set the
+ * new world no longer has.
+ */
+function bundleProblem(file) {
+  if (!fs.existsSync(file)) return 'missing'
   const stat = fs.statSync(file)
-  if (stat.size < MIN_LOADABLE_BUNDLE_BYTES) return false
+  if (stat.size < MIN_LOADABLE_BUNDLE_BYTES) return 'small'
   const fd = fs.openSync(file, 'r')
   try {
     const chunk = Buffer.alloc(BUNDLE_SCAN_CHUNK_BYTES)
+    const overlap = Math.max(OLD_FILTER_LOOP.length, NEW_JUDGE_ASSIGN.length, MISSING_RUNTIME.length) - 1
     let offset = 0
+    let carry = ''
+    let oldCatalog = false
+    let newJudge = false
     while (offset < stat.size) {
       const read = fs.readSync(fd, chunk, 0, chunk.length, offset)
       if (read <= 0) break
-      const text = chunk.toString('utf8', 0, read)
-      if (text.includes('webpackMissingModule') || text.includes(MISSING_RUNTIME)) {
-        return false
-      }
+      const text = carry + chunk.toString('utf8', 0, read)
+      if (text.includes('webpackMissingModule') || text.includes(MISSING_RUNTIME)) return 'missing-runtime'
+      if (!oldCatalog && text.includes(OLD_FILTER_LOOP)) oldCatalog = true
+      if (!newJudge && text.includes(NEW_JUDGE_ASSIGN)) newJudge = true
+      if (oldCatalog && newJudge) return 'mixed'
+      carry = text.slice(-overlap)
       offset += read
     }
-    return true
+    return null
   } finally {
     fs.closeSync(fd)
   }
+}
+
+/** A compile that could not see the runtime must not replace the working widget. */
+function bundleIsLoadable(file) {
+  return bundleProblem(file) == null
+}
+
+/**
+ * Drop a cached runtime that is not the linked package, and send any later
+ * resolve there. Otherwise the watch compiles the new world beside the old
+ * catalog, and a soundpack load throws "filters is not iterable".
+ */
+function dropStaleRuntime(compiler, root, callback) {
+  const foreign = foreignRuntimeFiles(timestampFiles(compiler.fileTimestamps), root)
+  if (!foreign.length) return callback()
+  console.error(
+    'Audiom webpack: dropping ' + foreign.length +
+    ' file(s) from a previous runtime copy so the soundpack catalog matches the world.'
+  )
+  if (!compiler.cache || typeof compiler.cache.shutdown !== 'function') return callback()
+  compiler.cache.shutdown(callback)
+}
+
+function oneRuntimeCopy(config) {
+  config.plugins = (config.plugins || []).concat([{
+    apply(compiler) {
+      compiler.hooks.watchRun.tapAsync('AudiomOneRuntime', (comp, callback) => {
+        let root
+        try {
+          root = runtimePackageRoot()
+        } catch (err) {
+          return callback()
+        }
+        dropStaleRuntime(comp, root, callback)
+      })
+      compiler.hooks.normalModuleFactory.tap('AudiomOneRuntime', (nmf) => {
+        nmf.hooks.afterResolve.tap('AudiomOneRuntime', (resolveData) => {
+          if (!resolveData || !resolveData.createData) return
+          let root
+          try {
+            root = runtimePackageRoot()
+          } catch (err) {
+            return
+          }
+          rewriteRuntimeResource(resolveData.createData, root)
+        })
+      })
+    }
+  }])
 }
 
 function keepLastGoodWidget(config) {
@@ -168,13 +300,17 @@ function keepLastGoodWidget(config) {
         if (!compiler.outputPath) return
         const file = widgetBundle(compiler.outputPath)
         const backup = backupOf(file)
-        if (bundleIsLoadable(file)) {
+        const problem = bundleProblem(file)
+        if (!problem) {
           fs.copyFileSync(file, backup)
           return
         }
         if (!fs.existsSync(backup)) return
         fs.copyFileSync(backup, file)
-        console.error('Audiom webpack: kept the last good widget. This compile could not load the runtime package.')
+        const why = problem === 'mixed'
+          ? 'This compile mixed two runtime copies, so a soundpack load would throw "filters is not iterable".'
+          : 'This compile could not load the runtime package.'
+        console.error('Audiom webpack: kept the last good widget. ' + why)
       })
     }
   }])
@@ -302,6 +438,7 @@ function aliasAudiomRuntime (config) {
   // Local chunks are served from this client.
   ignoreEmptyWidgetDistCopy(config)
   keepLastGoodWidget(config)
+  oneRuntimeCopy(config)
   if (process.env.NODE_ENV !== 'development' && webpackSupportsEagerImports()) {
     config.module.rules.push({
       test: WIDGET_CODE,
@@ -381,5 +518,11 @@ function overlay (webpackConfigs) {
   return webpackConfigs
 }
 
+overlay.foreignRuntimeFiles = foreignRuntimeFiles
+overlay.remapRuntime = remapRuntime
+overlay.rewriteRuntimeResource = rewriteRuntimeResource
+overlay.runtimeCopiesConflict = runtimeCopiesConflict
+overlay.dropStaleRuntime = dropStaleRuntime
+overlay.bundleProblem = bundleProblem
 overlay.watchRuntimePackage = watchRuntimePackage
 module.exports = overlay

@@ -122,8 +122,48 @@ async function main () {
   )
   process.env.NODE_ENV = 'production'
 
-  // Without the installed package the build stops and says what to run.
   const modules = path.resolve(__dirname, '../node_modules')
+  assert.strictEqual(overlay.runtimeCopiesConflict(
+    'for (const filter of filters) this.filters.add(filter)'
+  ), false, 'the published catalog alone can still load')
+  assert.strictEqual(overlay.runtimeCopiesConflict('this.judge = judge'), false,
+    'the current catalog alone can still load')
+  assert.strictEqual(overlay.runtimeCopiesConflict(
+    'for (const filter of filters) this.filters.add(filter)\nthis.judge = judge'
+  ), true, 'the old catalog and the new world must not share a bundle')
+
+  const storeCopy = path.join('C:\\store', 'node_modules', '@xrnavigation', 'audiom-runtime', 'dist', 'in-process.js')
+  const linked = fs.realpathSync(path.join(modules, '@xrnavigation', 'audiom-runtime'))
+  assert.deepStrictEqual(
+    overlay.foreignRuntimeFiles([storeCopy, path.join(linked, 'dist', 'in-process.js')], linked),
+    [storeCopy],
+    'a pnpm store copy is not the linked runtime'
+  )
+  assert.strictEqual(
+    overlay.remapRuntime(storeCopy, linked),
+    path.join(linked, 'dist', 'in-process.js')
+  )
+  const createData = {
+    resource: storeCopy,
+    request: storeCopy,
+    userRequest: storeCopy
+  }
+  assert.strictEqual(overlay.rewriteRuntimeResource(createData, linked), true)
+  assert.strictEqual(createData.resource, path.join(linked, 'dist', 'in-process.js'))
+
+  let dropped = 0
+  overlay.dropStaleRuntime({
+    fileTimestamps: new Map([[storeCopy, 1], [path.join(linked, 'dist', 'in-process.js'), 2]]),
+    cache: { shutdown(callback) { dropped += 1; callback() } }
+  }, linked, () => {})
+  assert.strictEqual(dropped, 1, 'a stale runtime copy must leave the watch cache')
+  overlay.dropStaleRuntime({
+    fileTimestamps: new Map([[path.join(linked, 'dist', 'in-process.js'), 2]]),
+    cache: { shutdown() { dropped += 1 } }
+  }, linked, () => {})
+  assert.strictEqual(dropped, 1, 'the linked runtime must not clear the cache')
+
+  // Without the installed package the build stops and says what to run.
   const hidden = modules + '.hidden-for-test'
   fs.renameSync(modules, hidden)
   try {
