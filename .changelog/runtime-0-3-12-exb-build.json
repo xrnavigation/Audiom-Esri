@@ -1,0 +1,6 @@
+{
+	"id": "runtime-0-3-12-exb-build",
+	"category": "Fixed",
+	"summary": "Experience Builder 1.12 through 1.20 can compile runtime 0.3.12.",
+	"details": "The runtime watch pattern matched without capturing a path, so 1.12 through 1.14 crashed while snapshotting. The OpenStreetMap loader also imports Turf by name, and those packages only export a default, which 1.15 through 1.20 reject. The pattern now captures the package path, and those default exports are also published under their function name."
+}

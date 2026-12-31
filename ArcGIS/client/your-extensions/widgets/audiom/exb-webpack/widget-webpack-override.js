@@ -21,6 +21,7 @@ const hostJsxRuntime = path.join(__dirname, 'host-jsx-runtime.js')
 // Resolved beside its source so its own imports find the widget's packages.
 const layerloaderRules = path.join(WIDGET_ROOT, 'exb-webpack', 'layerloader-rules.js')
 const browserFetch = path.join(WIDGET_ROOT, 'exb-webpack', 'browser-fetch.js')
+const turfNamedExports = path.join(WIDGET_ROOT, 'exb-webpack', 'turf-named-exports.js')
 // The widget and everything it installs. Plain CSS in the runtime package is
 // already compiled into its modules, so no stylesheet rule is needed here.
 const WIDGET_CODE = /widgets[\\/]audiom[\\/].+\.[cm]?[jt]sx?$/
@@ -290,6 +291,13 @@ function aliasAudiomRuntime (config) {
       parser: {
         url: false
       }
+    },
+    {
+      // Runtime 0.3.12 pulls in Turf through the OSM loader. Those packages
+      // export only a default, and 1.12–1.20 fail the named import.
+      test: /[\\/]@turf[\\/].+\.(?:cjs|mjs|js)$/,
+      enforce: 'pre',
+      use: turfNamedExports
     }
   ])
   // Dynamic import() writes widgets/chunks/*.js and loads them from
@@ -339,8 +347,9 @@ function webpackSchemaIncludes (schemaToken, checkToken) {
 }
 
 const RUNTIME_SNAPSHOT = /[\\/]@xrnavigation[\\/]audiom-runtime[\\/]/
-// A later node_modules segment, as in a pnpm path, must not keep the package managed.
-const MANAGED_EXCEPT_RUNTIME = /[\\/]node_modules[\\/](?!.*@xrnavigation[\\/]audiom-runtime[\\/])/
+// Capture the node_modules prefix. Webpack 5.74 passes that group to
+// getManagedItem; a match with no group is undefined and the 1.12-1.14 build crashes.
+const MANAGED_EXCEPT_RUNTIME = /^(.*[\\/]node_modules[\\/])(?!.*@xrnavigation[\\/]audiom-runtime[\\/])/
 
 function coversNodeModules (pattern) {
   if (pattern instanceof RegExp) return pattern.source.includes('node_modules')
