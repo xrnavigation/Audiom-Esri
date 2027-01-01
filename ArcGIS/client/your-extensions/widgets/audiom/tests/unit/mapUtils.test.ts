@@ -12,7 +12,7 @@ import {
 } from '../../src/utils/mapUtils'
 import { makeFakeJimuMapView, makeFakeLayer } from '../helpers/fakeJimuMapView'
 import { FilterType } from '../../src/setting/enums'
-import { MapType } from '../../../../shared/audiom-client/AudiomSource'
+import { MapType } from '@xrnavigation/audiom-embedder/dist/AudiomSource'
 import { VisualBaseLayerType } from '../../../../shared/audiom-client/AudiomEmbedConfig'
 import { toMutableConfig } from '../../src/setting/configs'
 import { makeConfig, makeImmutableConfig, makeSource, makeFilter } from '../helpers/configFactories'

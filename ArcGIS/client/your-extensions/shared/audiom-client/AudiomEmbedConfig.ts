@@ -1,8 +1,7 @@
 import { ServiceManager, geometryUtils, loadArcGISJSAPIModule } from 'jimu-core';
-import { StepSize } from './StepSize';
-import { AudiomSource, IAudiomSource } from './AudiomSource';
-import { GeoQuad, type IGeoQuad } from './GeoQuad';
-import { Coordinates } from './Coordinates';
+import { AudiomSource, Coordinates, StepSize, type IAudiomSource } from '@xrnavigation/audiom-embedder';
+import { FilterMode, VisualStyle } from '@xrnavigation/audiom-embedder/dist/AudiomEmbedConfig';
+import { GeoQuad, type IGeoQuad } from '@xrnavigation/audiom-embedder/dist/GeoQuad';
 import {
   hasCustomImageryRendering,
   imageServiceDefinitionFrom,
@@ -14,24 +13,12 @@ import {
 } from './imageService';
 
 /**
- * Visual style options for map rendering
+ * Image-server overlay resolution for the Experience Builder widget.
+ * @xrnavigation/audiom-embedder owns the shared embed types. It does not yet
+ * refetch an ImageServer for the current view, and that resolution needs the
+ * ArcGIS JS API, so it stays in this repository.
  */
-export enum VisualStyle {
-  Geology = 'geology',
-  Indoor = 'indoor',
-  Outdoor = 'outdoor',
-  Travel = 'travel'
-}
-
-/**
- * Filter mode for map feature filtering
- */
-export enum FilterMode {
-  /** Filters apply to all features everywhere */
-  Global = 'global',
-  /** Filters apply to menus and sonar scans only */
-  Scan = 'scan'
-}
+export { FilterMode, VisualStyle };
 
 // Type of base layer for visual map: a static image, or a live ArcGIS image service
 export enum VisualBaseLayerType {

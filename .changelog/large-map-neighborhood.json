@@ -1,0 +1,6 @@
+{
+	"id": "large-map-neighborhood",
+	"category": "Changed",
+	"summary": "A large map such as US weather loads around the avatar instead of downloading the whole extract.",
+	"details": "A layer whose extent is wider than a county is no longer paged whole just because it has fewer than 8000 features. US forecast zones are that size, and one state outline is already about 2 MB, so the snapshot queries a neighborhood of several steps around the indicator. A step that would leave the neighborhood is queried before it is spoken. A city layer, including Manassas Park, is still paged whole. The camera does not choose the features, and a State filter is not cleared."
+}

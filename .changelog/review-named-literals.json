@@ -1,0 +1,5 @@
+{
+	"id": "review-named-literals",
+	"kind": "internal",
+	"reason": "Name the field lists, renderer checks, query caps, and legend-record prefix the widget already used, and drop the unused choropleth save/restore. Paint, speech, and the snapshot are unchanged."
+}

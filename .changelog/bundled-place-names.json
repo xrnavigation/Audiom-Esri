@@ -1,0 +1,6 @@
+{
+	"id": "bundled-place-names",
+	"category": "Fixed",
+	"summary": "A bundled step says the same places the tooltip shows.",
+	"details": "The tooltip asks each visible layer. Speech was still reading the snapshot, which does not contain the county on a wide map, so the announcement and the subtitles said Empty Space. A step and a legend eye now say those tooltip names, and a hidden layer drops out of both."
+}

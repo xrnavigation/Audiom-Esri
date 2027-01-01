@@ -1,0 +1,5 @@
+{
+	"id": "us-weather-events-maps",
+	"kind": "internal",
+	"reason": "Adds two local Experience Builder 1.21 drafts, US Weather and Events. App 12 runs the standalone runtime and app 13 runs the bundled runtime. They are not published experiences."
+}

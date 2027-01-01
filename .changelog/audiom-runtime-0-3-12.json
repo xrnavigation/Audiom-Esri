@@ -1,0 +1,6 @@
+{
+	"id": "audiom-runtime-0-3-12",
+	"category": "Changed",
+	"summary": "The bundled widget installs Audiom runtime 0.3.12.",
+	"details": "The widget was pinned to runtime 0.3.7. It now installs 0.3.12 from GitHub Packages, the published package this branch calls for legend totals, filters, and bundled paint."
+}

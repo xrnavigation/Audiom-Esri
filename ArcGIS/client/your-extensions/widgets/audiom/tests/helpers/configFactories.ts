@@ -9,7 +9,7 @@
 import { Immutable, type ImmutableObject } from 'jimu-core'
 import { DEFAULT_CONFIG, IAudiomConfig, ISourceConfig, IFilterConfig } from '../../src/setting/configs'
 import { FilterType } from '../../src/setting/enums'
-import { MapType } from '../../../../shared/audiom-client/AudiomSource'
+import { MapType } from '@xrnavigation/audiom-embedder/dist/AudiomSource'
 
 /** Build a plain (mutable) IAudiomConfig for unit tests of pure utilities. */
 export function makeConfig(overrides: Partial<IAudiomConfig> = {}): IAudiomConfig {

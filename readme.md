@@ -142,12 +142,14 @@ volumes:
 
 ## Bundled widget build
 
-Bundled mode runs the published Audiom runtime, `@xrnavigation/audiom-runtime` from GitHub Packages, inside the widget. Its version is in `client/your-extensions/widgets/audiom/package.json`. Install it before starting or building the client:
+Bundled mode runs the published Audiom runtime, `@xrnavigation/audiom-runtime` from GitHub Packages, inside the widget. The widget also uses `@xrnavigation/audiom-embedder` from that registry instead of a copy under `your-extensions/shared`. Both versions are in `client/your-extensions/widgets/audiom/package.json`. Install them before starting or building the client:
 
 ```bash
 cd ./ArcGIS/client/your-extensions/widgets/audiom
 npm ci
 ```
+
+`python utils/xrn_packages.py local` points those two packages at the sibling Audiom-Embedder and Audiom-Front-End checkouts. `python utils/xrn_packages.py remote` puts the published versions back. Do not commit the package.json or lockfile changes.
 
 `pnpm ci` in `ArcGIS/client` installs that folder. Its `.npmrc` is committed and sends `@xrnavigation` to GitHub Packages. Set `NODE_AUTH_TOKEN` to a GitHub token with `read:packages` (for example `gh auth token`) before that install. Do not put the token itself in the file.
 

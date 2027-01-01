@@ -50,15 +50,16 @@ export function patternToken (value: unknown): PatternToken {
   return isPatternToken(value) ? value : 'dot-pattern'
 }
 
-export function patternTileSvg (token: unknown, size = 16, fill?: string): string {
+export function patternTileSvg (token: unknown, size = 16, fill?: string, opacity?: number): string {
   const resolved = patternToken(token)
+  const transparent = opacity != null && opacity < 1
   const ground = fill
-    ? `<rect width="16" height="16" fill="${fill}"/>`
+    ? `<rect width="16" height="16" fill="${fill}"${transparent ? ` fill-opacity="${opacity}"` : ''}/>`
     : ''
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 16 16">${ground}${PATTERN_BODIES[resolved]}</svg>`
 }
 
-export function patternTileUrl (token: unknown, size = 16, fill?: string): string {
-  const svg = patternTileSvg(token, size, fill)
+export function patternTileUrl (token: unknown, size = 16, fill?: string, opacity?: number): string {
+  const svg = patternTileSvg(token, size, fill, opacity)
   return `data:image/svg+xml;base64,${btoa(svg)}`
 }

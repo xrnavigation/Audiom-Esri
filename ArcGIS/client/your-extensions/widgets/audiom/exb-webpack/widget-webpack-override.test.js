@@ -53,8 +53,51 @@ async function main () {
   assert.ok(fs.existsSync(alias['@xrnavigation/layerloader/rules/materializeRuntimeRuleSet$']))
   assert.ok(fs.existsSync(alias['@xrnavigation/layerloader/esriStatisticFields$']),
     'runtime 0.3.4 imports detectStatisticFields from the layerloader stand-in')
+  assert.ok(alias['@xrnavigation/audiom-runtime/in-process$'] &&
+    alias['@xrnavigation/audiom-runtime/in-process$'].endsWith(path.join('dist', 'in-process.js')) &&
+    fs.existsSync(alias['@xrnavigation/audiom-runtime/in-process$']),
+    'the runtime in-process entry must be a file, not an import-only export')
+  assert.ok(fs.existsSync(alias['@xrnavigation/audiom-runtime/labels$']))
   assert.strictEqual(alias['react/jsx-runtime'], path.resolve(__dirname, '../../../../webpack/host-jsx-runtime.js'))
   assert.strictEqual(alias['audiom-front-end/runtime/exbEntry'], undefined, 'no Front-End entry is compiled')
+  assert.ok(config.snapshot.unmanagedPaths.some((pattern) =>
+    pattern.test('widgets/audiom/node_modules/@xrnavigation/audiom-runtime/dist/in-process.js')
+  ), 'a runtime package rebuild must invalidate the widget watch')
+  const oldWebpack = { resolve: {}, module: { rules: [] }, snapshot: { managedPaths: [/node_modules/] } }
+  overlay.watchRuntimePackage(oldWebpack, false)
+  assert.strictEqual(oldWebpack.snapshot.unmanagedPaths, undefined,
+    'Experience Builder 1.12–1.14 reject snapshot.unmanagedPaths')
+  const runtimeManaged = oldWebpack.snapshot.managedPaths.find((pattern) =>
+    pattern instanceof RegExp && pattern.source.includes('audiom-runtime'))
+  assert.ok(runtimeManaged, 'older webpack still watches the runtime package')
+  assert.strictEqual(
+    runtimeManaged.exec('widgets/audiom/node_modules/react/index.js')[1],
+    'widgets/audiom/node_modules/',
+    'the managed-path match must capture a path, or Experience Builder 1.12 crashes'
+  )
+  assert.strictEqual(runtimeManaged.test('widgets/audiom/node_modules/@xrnavigation/audiom-runtime/dist/in-process.js'), false)
+  assert.strictEqual(runtimeManaged.test('node_modules/.pnpm/pkg/node_modules/@xrnavigation/audiom-runtime/dist/in-process.js'), false)
+  assert.ok(config.module.rules.some((rule) => rule.use && String(rule.use).endsWith(path.join('exb-webpack', 'turf-named-exports.js'))),
+    'Turf default exports must also be named, or 1.12–1.20 cannot compile runtime 0.3.12')
+  const addNamedDefault = require('./turf-named-exports').addNamedDefault
+  assert.strictEqual(
+    addNamedDefault('function bbox() {}\nexport default bbox;\n'),
+    'function bbox() {}\nexport default bbox;\n\nexport { bbox };\n'
+  )
+  assert.strictEqual(
+    addNamedDefault('export default function destination() {}\n'),
+    'export default function destination() {}\n\nexport { destination };\n'
+  )
+  assert.strictEqual(
+    addNamedDefault('function destination() {}\nexports.default = destination;\n'),
+    'function destination() {}\nexports.default = destination;\n\nexports.destination = destination;\n'
+  )
+  assert.strictEqual(
+    addNamedDefault('export default function destination() {}\nexport { destination };\n'),
+    'export default function destination() {}\nexport { destination };\n'
+  )
+  assert.strictEqual(alias['node-fetch'], path.join(__dirname, 'browser-fetch.js'))
+  assert.strictEqual(await externalFor(config, 'node:zlib'), 'var {}')
 
   assert.strictEqual(await externalFor(config, 'react'), 'system jimu-core/react')
   assert.strictEqual(await externalFor(config, 'react-dom/client'), 'system jimu-core/react-dom',

@@ -1,13 +1,16 @@
-import { AudiomSource, MapType } from "../../../../shared/audiom-client/AudiomSource";
+import {
+  AudiomSource,
+  Coordinates,
+  DateTimeInterval,
+  StepSize,
+  TimeExtent as AudiomTimeExtent,
+  raw,
+  toEsriSql,
+} from "@xrnavigation/audiom-embedder";
+import { MapType } from "@xrnavigation/audiom-embedder/dist/AudiomSource";
+import { GeoQuad } from "@xrnavigation/audiom-embedder/dist/GeoQuad";
 import { AudiomEmbedConfig, VisualBaseLayerType } from "../../../../shared/audiom-client/AudiomEmbedConfig";
 import { imageryExportParams } from "../../../../shared/audiom-client/imageService";
-import { StepSize } from "../../../../shared/audiom-client/StepSize";
-import { GeoQuad } from "../../../../shared/audiom-client/GeoQuad";
-import { Coordinates } from "../../../../shared/audiom-client/Coordinates";
-import { raw } from "../../../../shared/audiom-client/expressions";
-import { toEsriSql } from "../../../../shared/audiom-client/expressions/serializers/EsriSqlSerializer";
-import { TimeExtent as AudiomTimeExtent } from "../../../../shared/audiom-client/expressions/temporal/EsriTemporalFilter";
-import { DateTimeInterval } from "../../../../shared/audiom-client/expressions/temporal/DateTimeFilter";
 import { JimuMapView, MapViewManager } from "jimu-arcgis";
 import FeatureLayer from 'esri/layers/FeatureLayer';
 import CSVLayer from 'esri/layers/CSVLayer';
