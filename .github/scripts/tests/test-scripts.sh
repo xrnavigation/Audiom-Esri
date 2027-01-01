@@ -240,6 +240,58 @@ else
   ok "missing overlay source fails"
 fi
 
+echo "== setup jest module path =="
+JEST_ROOT="$WORK/jest-exb"
+mkdir -p "$JEST_ROOT/client"
+printf 'module.exports = {\n  moduleNameMapper: {\n    "^jimu-core$": "<rootDir>/dist/jimu-core/index.js"\n  }\n}\n' > "$JEST_ROOT/client/jest.config.js"
+JEST_PY="$(py_path "$JEST_ROOT")"
+if "$PYTHON_BIN" -c "
+import sys
+sys.modules.setdefault('requests', type(sys)('requests'))
+sys.path.insert(0, r'''$UTILS_PY''')
+from setup_arcgis import apply_jest_embedder_module_path
+from pathlib import Path
+raise SystemExit(0 if apply_jest_embedder_module_path(Path(r'''$JEST_PY''')) else 1)
+"; then
+  ok "jest module path patch runs"
+else
+  bad "jest module path patch runs"
+fi
+if grep -q "your-extensions/widgets/audiom/node_modules" "$JEST_ROOT/client/jest.config.js"; then
+  ok "jest config searches the widget node_modules"
+else
+  bad "jest config searches the widget node_modules"
+fi
+if "$PYTHON_BIN" -c "
+import sys
+sys.modules.setdefault('requests', type(sys)('requests'))
+sys.path.insert(0, r'''$UTILS_PY''')
+from setup_arcgis import apply_jest_embedder_module_path
+from pathlib import Path
+root = Path(r'''$JEST_PY''')
+before = (root / 'client' / 'jest.config.js').read_text(encoding='utf-8')
+ok = apply_jest_embedder_module_path(root)
+after = (root / 'client' / 'jest.config.js').read_text(encoding='utf-8')
+raise SystemExit(0 if ok and before == after else 1)
+"; then
+  ok "jest module path patch is idempotent"
+else
+  bad "jest module path patch is idempotent"
+fi
+rm -f "$JEST_ROOT/client/jest.config.js"
+if "$PYTHON_BIN" -c "
+import sys
+sys.modules.setdefault('requests', type(sys)('requests'))
+sys.path.insert(0, r'''$UTILS_PY''')
+from setup_arcgis import apply_jest_embedder_module_path
+from pathlib import Path
+raise SystemExit(0 if apply_jest_embedder_module_path(Path(r'''$JEST_PY''')) else 1)
+"; then
+  bad "missing jest config fails"
+else
+  ok "missing jest config fails"
+fi
+
 echo "== verify-widget-release.py =="
 RELEASE_MANIFEST="$WORK/widget-manifest.json"
 RELEASE_DOCS="$WORK/published-docs"

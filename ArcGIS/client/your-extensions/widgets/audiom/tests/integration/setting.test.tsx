@@ -8,7 +8,7 @@
  * sync lifecycle, which is the riskiest area.
  */
 import { React, getAppStore } from 'jimu-core'
-import { fireEvent } from '@testing-library/react'
+import { fireEvent, waitFor } from '@testing-library/react'
 
 jest.mock('jimu-arcgis', () => ({
   __esModule: true,
@@ -465,7 +465,7 @@ describe('Audiom setting panel', () => {
     state.appStateInBuilder = previous
   })
 
-  it('opens the preview with the host experience when the app id is an item id', () => {
+  it('opens the preview with the host experience when the app id is an item id', async () => {
     const itemId = 'cbd2f9848c4849c89dae5fcb6a31dc45'
     const experienceUrl = `https://experience.arcgis.com/experience/${itemId}`
     const store = getAppStore() as unknown as { getState: () => { appId?: string | null } }
@@ -480,7 +480,10 @@ describe('Audiom setting panel', () => {
       } as any)
       const { getByRole } = render(<Setting widgetId="audiom-set-experience" />)
       fireEvent.click(getByRole('button', { name: 'Preview in Audiom' }))
-      expect(open).toHaveBeenCalled()
+      // Preview resolves imagery layers before opening the tab.
+      await waitFor(() => {
+        expect(open).toHaveBeenCalled()
+      })
       expect(String(open.mock.calls[0][0])).toContain(
         `experience=${encodeURIComponent(experienceUrl)}`
       )

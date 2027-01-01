@@ -1,0 +1,6 @@
+{
+	"id": "embedder-resolve-shared",
+	"category": "Fixed",
+	"summary": "The Experience Builder client can resolve the Audiom embedder package from shared widget code.",
+	"details": "your-extensions/shared/audiom-client imports @xrnavigation/audiom-embedder. That package is installed only under widgets/audiom/node_modules. Webpack walks up from the importing file and never looks there, so npm start failed with Can't resolve '@xrnavigation/audiom-embedder'. The widget webpack overlay now aliases that package. Restart the client after this change; webpack loads the overlay once at startup."
+}

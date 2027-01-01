@@ -212,6 +212,10 @@ function aliasAudiomRuntime (config) {
     const file = path.join(runtimeDist, entry + '.js')
     if (fs.existsSync(file)) aliases['@xrnavigation/audiom-runtime/' + entry + '$'] = file
   }
+  // shared/audiom-client imports this package, but it is not under
+  // widgets/audiom. Node resolution walks up from the importer and never
+  // enters the widget node_modules, so the bare import fails unless aliased.
+  widgetPackage(aliases, '@xrnavigation/audiom-embedder', path.join('@xrnavigation', 'audiom-embedder'))
   // npm leaves empty node_modules/@turf folders inside turf packages. Webpack
   // stops there instead of using the hoisted package, then fails opening a
   // nested @turf/meta that was never installed.

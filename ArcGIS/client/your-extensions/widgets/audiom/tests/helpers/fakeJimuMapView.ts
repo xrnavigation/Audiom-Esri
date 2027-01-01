@@ -19,6 +19,9 @@ export interface FakeLayerOptions {
   sublayers?: Array<{ id: number, title?: string, visible?: boolean }>
   /** For group layers */
   layers?: FakeLayer[]
+  /** Imagery renderer, copied onto the fake so export params can be read. */
+  renderingRule?: { toJSON?: () => unknown }
+  interpolation?: string
 }
 
 export interface FakeLayer {
@@ -26,6 +29,8 @@ export interface FakeLayer {
   title: string
   url?: string
   visible: boolean
+  renderingRule?: { toJSON?: () => unknown }
+  interpolation?: string
   sublayers?: any
   layers?: any
   watch: (property: string, callback: (newValue: unknown, oldValue: unknown) => void) => { remove: () => void }
@@ -38,6 +43,8 @@ export function makeFakeLayer(opts: FakeLayerOptions = {}): FakeLayer {
   const layer: FakeLayer = {
     type: opts.type ?? 'feature',
     title: opts.title ?? 'Fake Layer',
+    renderingRule: opts.renderingRule,
+    interpolation: opts.interpolation,
     url: opts.url,
     visible: opts.visible ?? true,
     sublayers: opts.sublayers,

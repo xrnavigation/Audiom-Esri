@@ -6,6 +6,7 @@ Downloads and extracts ArcGIS Experience Builder to the ArcGIS directory
 while preserving custom extensions and public files.
 """
 
+import re
 import sys
 import shutil
 import zipfile
@@ -287,6 +288,54 @@ def download_zip(version: str, zip_path: Path) -> bool:
     return download_arcgis_builder(version)
 
 
+# shared/audiom-client imports this package. It is installed only under the
+# widget, and Jest walks up from the importer, so the stock config never sees it.
+WIDGET_JEST_MODULE_PATH = "<rootDir>/your-extensions/widgets/audiom/node_modules"
+
+
+def apply_jest_embedder_module_path(base_path: Path) -> bool:
+    """Point the extracted client's Jest config at the widget node_modules.
+
+    The Experience Builder zip replaces client/jest.config.js. Reapply this
+    after every extract so shared audiom-client can import the embedder package.
+
+    Args:
+        base_path: Base ArcGIS directory path
+
+    Returns:
+        True when the widget module path is present in the Jest config
+    """
+    jest_config = base_path / "client" / "jest.config.js"
+    print("Applying Audiom Jest module path...")
+    if not jest_config.is_file():
+        print(f"  Missing Jest config: {jest_config}")
+        return False
+    text = jest_config.read_text(encoding="utf-8")
+    if WIDGET_JEST_MODULE_PATH in text:
+        print("  [OK] Jest already searches the widget node_modules")
+        return True
+    addition = f"\n    '{WIDGET_JEST_MODULE_PATH}',"
+    array_match = re.search(r"modulePaths:\s*\[", text)
+    if array_match:
+        text = text[:array_match.end()] + addition + text[array_match.end():]
+    else:
+        anchor = re.search(r"^([ \t]*)moduleNameMapper:\s*\{", text, re.M)
+        if not anchor:
+            print("  Jest config has no moduleNameMapper to anchor the widget module path.")
+            return False
+        indent = anchor.group(1)
+        newline = "\r\n" if "\r\n" in text else "\n"
+        block = (
+            f"{indent}modulePaths: [{newline}"
+            f"{indent}  '{WIDGET_JEST_MODULE_PATH}'{newline}"
+            f"{indent}],{newline}"
+        )
+        text = text[:anchor.start()] + block + text[anchor.start():]
+    jest_config.write_text(text, encoding="utf-8")
+    print("  [OK] client/jest.config.js")
+    return True
+
+
 def apply_webpack_overlay(base_path: Path) -> bool:
     """Copy the Audiom webpack overlay onto the extracted Experience Builder client.
 
@@ -428,6 +477,10 @@ def setup_arcgis_builder(version: str = DEFAULT_VERSION, target_dir: str = DEFAU
 
     print("\nStep 8: Applying Audiom webpack overlay...")
     if not apply_webpack_overlay(base_path):
+        return False
+
+    print("\nStep 9: Applying Audiom Jest module path...")
+    if not apply_jest_embedder_module_path(base_path):
         return False
 
     print_success_message(base_path, version)

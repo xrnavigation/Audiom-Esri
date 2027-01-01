@@ -57,6 +57,9 @@ async function main () {
     alias['@xrnavigation/audiom-runtime/in-process$'].endsWith(path.join('dist', 'in-process.js')) &&
     fs.existsSync(alias['@xrnavigation/audiom-runtime/in-process$']),
     'the runtime in-process entry must be a file, not an import-only export')
+  assert.ok(alias['@xrnavigation/audiom-embedder'] &&
+    fs.existsSync(path.join(alias['@xrnavigation/audiom-embedder'], 'package.json')),
+    'shared/audiom-client is outside widgets/audiom, so the embedder package must be aliased')
   assert.ok(fs.existsSync(alias['@xrnavigation/audiom-runtime/labels$']))
   assert.strictEqual(alias['react/jsx-runtime'], path.resolve(__dirname, '../../../../webpack/host-jsx-runtime.js'))
   assert.strictEqual(alias['audiom-front-end/runtime/exbEntry'], undefined, 'no Front-End entry is compiled')

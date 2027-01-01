@@ -1,0 +1,6 @@
+{
+	"id": "live-imagery-export",
+	"category": "Added",
+	"summary": "Imagery layers sent to Audiom are refreshed for the current view, matching the ArcGIS viewer's zoom.",
+	"details": "The widget still includes a full-extent snapshot so an older Audiom embed shows a picture. It also sends the ImageServer URL, geographic extent, maximum export size, and the layer's rendering, mosaic, and band parameters. A Web Mercator tile cache with no client rendering rule is sent as a tile template. Imagery tile layers are included. A failed export probe does not omit the layer; the embed still receives the service URL and extent."
+}
