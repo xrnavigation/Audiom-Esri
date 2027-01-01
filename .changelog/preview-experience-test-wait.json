@@ -1,0 +1,5 @@
+{
+  "id": "preview-experience-test-wait",
+  "kind": "internal",
+  "reason": "Wait for the deferred preview window in the setting test so it still checks the host experience URL after imagery resolution, without changing preview behavior."
+}
