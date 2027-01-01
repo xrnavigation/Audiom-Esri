@@ -1,0 +1,6 @@
+{
+  "id": "jest-embedder-resolve-shared",
+  "category": "Fixed",
+  "summary": "Widget tests resolve the Audiom embedder package from shared client code.",
+  "details": "your-extensions/shared/audiom-client imports @xrnavigation/audiom-embedder, which is installed only under widgets/audiom/node_modules. Jest walks up from that file and never looks there, so the widget suite failed before any test ran. Experience Builder setup now adds that folder to the extracted client's Jest modulePaths. Re-run setup on an already extracted client so the patched jest.config.js is written again."
+}
